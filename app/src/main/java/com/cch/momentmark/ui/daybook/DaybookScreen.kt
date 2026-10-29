@@ -48,8 +48,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.runtime.key
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -157,7 +157,11 @@ fun DaybookScreen(
     var dragging by remember { mutableStateOf(false) }
     var settling by remember { mutableStateOf(false) }
     var settleJob by remember { mutableStateOf<Job?>(null) }
-    val moving = dragging || settling || swipe != 0f
+    val daySwipe = remember(scope) { DaySwipeState(scope) }
+    // Synchronize before layout: never draw the new day with the old +/-1 offset.
+    daySwipe.synchronize(uiState.selectedDate, pickerVisible)
+    val monthMoving = dragging || settling || swipe != 0f
+    val moving = monthMoving || daySwipe.moving
     LaunchedEffect(moving) { if (moving) completionTransitions.entries.clear() }
     fun settle(delta: Long) {
         settling = true
@@ -181,12 +185,16 @@ fun DaybookScreen(
     LaunchedEffect(uiState.selectedDate) {
         if (landingDate != null && uiState.selectedDate != landingDate) landingDate = null
     }
-    BackHandler(moving && !pickerVisible) { cancelled = true; dragging = false; settle(0) }
+    BackHandler(moving && !pickerVisible) {
+        if (daySwipe.moving) daySwipe.rebound()
+        else { cancelled = true; dragging = false; settle(0) }
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, completionTransitions) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 completionTransitions.entries.clear()
+                daySwipe.cancel()
                 cancelled = true; settleJob?.cancel(); swipe = 0f; dragging = false; settling = false
             }
         }
@@ -196,7 +204,7 @@ fun DaybookScreen(
     val dragModifier = Modifier.pointerInput(uiState.selectedDate, uiState.dayIntent, pickerVisible) {
         val tracker = VelocityTracker()
         detectHorizontalDragGestures(
-            onDragStart = { if (!pickerVisible && !settling) { cancelled = false; dragging = true; tracker.resetTracking() } },
+            onDragStart = { if (!pickerVisible && !settling && !daySwipe.moving) { cancelled = false; dragging = true; tracker.resetTracking() } },
             onHorizontalDrag = { change, delta ->
                 if (dragging && !cancelled) {
                     change.consume()
@@ -254,11 +262,11 @@ fun DaybookScreen(
         ) {
             MonthSwipeLayout(
                 progress = swipe,
-                modifier = Modifier.fillMaxWidth().then(if (moving) Modifier.clipToBounds() else Modifier).testTag("daybook-month-swipe")
+                modifier = Modifier.fillMaxWidth().then(if (monthMoving) Modifier.clipToBounds() else Modifier).testTag("daybook-month-swipe")
                     .onSizeChanged { swipeWidth = (it.width + pageGapPx).toFloat().coerceAtLeast(1f) },
                 calendar = { delta ->
                     val selection = DateWheelSelection(uiState.selectedDate, uiState.dayIntent)
-                        .inMonth(uiState.visibleMonth.plusMonths(delta.toLong()))
+                        .inMonth(runCatching { uiState.visibleMonth.plusMonths(delta.toLong()) }.getOrDefault(uiState.visibleMonth))
                     val interactive = delta == 0 && !moving
                     Box(Modifier.then(if (interactive) Modifier else Modifier.clearAndSetSemantics {})) {
                         MonthGrid(
@@ -271,44 +279,52 @@ fun DaybookScreen(
                     }
                 },
                 tasks = { delta ->
-                    val date = DateWheelSelection(uiState.selectedDate, uiState.dayIntent)
-                        .inMonth(uiState.visibleMonth.plusMonths(delta.toLong())).date
-                    val preview = uiState.monthPreviews[date]
-                    val state = if (delta == 0) {
-                        if (landingDate == uiState.selectedDate && uiState.tasksDate != uiState.selectedDate)
-                            uiState.copy(tasksDate = uiState.selectedDate, tasks = emptyList(), hasLoadedTasks = false)
-                        else uiState
-                    } else uiState.copy(
-                        selectedDate = date, visibleMonth = YearMonth.from(date), tasksDate = date,
-                        tasks = preview?.tasks.orEmpty(), hasLoadedTasks = preview?.tasks != null,
-                        isLoading = preview == null, loadError = preview?.error, errorMessage = null,
-                    )
-                    key(state.visibleMonth) {
-                        Box(Modifier.then(if (delta == 0) Modifier else Modifier.clearAndSetSemantics {})) {
-                            if (delta == 0 || moving) TaskPanel(
-                                uiState = state,
-                                firstLoad = !uiState.hasLoadedTasks,
-                                onAcceptNewTask = onAcceptNewTask,
-                                onTaskCompletionToggled = onTaskCompletionToggled,
-                                onTaskCompletionRequested = onTaskCompletionRequested,
-                                completionTransitions = if (delta == 0) completionTransitions else null,
-                                onTaskEditRequested = { id ->
-                                    val task = state.tasks.firstOrNull { it.id == id }
-                                    if (task?.repeatRuleId != null) repeatTask = task else singleTask = task
-                                },
-                                onTaskMove = onTaskMove, onPendingAction = onPendingAction, onRetryPending = onRetryPending,
-                                onTaskAutoDefer = onTaskAutoDefer,
-                                onMoveUndo = onMoveUndo,
-                                onMakeUp = onMakeUp,
-                                onLocate = onDateSelected,
-                                onTaskSealRequested = { pendingSealTask = it },
-                                onRetryTasks = onRetryTasks,
-                                executionPlans = executionPlans, clock = clock,
-                                acceptedTaskId = if (delta == 0) acceptedTaskId else null,
-                                saveFeedback = if (delta == 0) saveFeedback else null,
-                                enabled = delta == 0 && !moving,
-                                animateDateChanges = landingDate != state.selectedDate,
-                            )
+                    val monthDate = DateWheelSelection(uiState.selectedDate, uiState.dayIntent)
+                        .inMonth(runCatching { uiState.visibleMonth.plusMonths(delta.toLong()) }.getOrDefault(uiState.visibleMonth)).date
+                    DaySwipeLayout(
+                        progress = if (delta == 0) daySwipe.progress else 0f,
+                        modifier = if (delta == 0) Modifier.testTag("daybook-day-swipe")
+                            .daySwipeInput(daySwipe, uiState.selectedDate, monthMoving || pickerVisible, onDateSelected)
+                        else Modifier,
+                    ) { dayDelta ->
+                        val date = adjacentDay(monthDate, dayDelta)
+                        val primary = delta == 0 && dayDelta == 0
+                        val preview = if (dayDelta != 0) uiState.dayPreviews[date] else uiState.monthPreviews[date]
+                        val state = if (primary) {
+                            if ((landingDate == uiState.selectedDate || daySwipe.landingDate == uiState.selectedDate) && uiState.tasksDate != uiState.selectedDate)
+                                uiState.copy(tasksDate = uiState.selectedDate, tasks = emptyList(), hasLoadedTasks = false)
+                            else uiState
+                        } else uiState.copy(
+                            selectedDate = date ?: monthDate, visibleMonth = YearMonth.from(date ?: monthDate), tasksDate = date ?: monthDate,
+                            tasks = preview?.tasks.orEmpty(), hasLoadedTasks = preview?.tasks != null,
+                            isLoading = preview?.tasks == null && preview?.error == null, loadError = preview?.error, errorMessage = null,
+                        )
+                        Box(Modifier.then(if (primary) Modifier else Modifier.clearAndSetSemantics {})) {
+                        if (date != null && (primary || (delta == 0 && daySwipe.moving) || (dayDelta == 0 && monthMoving))) TaskPanel(
+                            uiState = state,
+                            firstLoad = if (dayDelta != 0 || (primary && daySwipe.landingDate == state.selectedDate))
+                                !state.hasLoadedTasks else !uiState.hasLoadedTasks,
+                            onAcceptNewTask = onAcceptNewTask,
+                            onTaskCompletionToggled = onTaskCompletionToggled,
+                            onTaskCompletionRequested = onTaskCompletionRequested,
+                            completionTransitions = if (primary) completionTransitions else null,
+                            onTaskEditRequested = { id ->
+                                val task = state.tasks.firstOrNull { it.id == id }
+                                if (task?.repeatRuleId != null) repeatTask = task else singleTask = task
+                            },
+                            onTaskMove = onTaskMove, onPendingAction = onPendingAction, onRetryPending = onRetryPending,
+                            onTaskAutoDefer = onTaskAutoDefer,
+                            onMoveUndo = onMoveUndo,
+                            onMakeUp = onMakeUp,
+                            onLocate = onDateSelected,
+                            onTaskSealRequested = { pendingSealTask = it },
+                            onRetryTasks = onRetryTasks,
+                            executionPlans = executionPlans, clock = clock,
+                            acceptedTaskId = if (primary) acceptedTaskId else null,
+                            saveFeedback = if (primary) saveFeedback else null,
+                            enabled = primary && !moving,
+                            animateDateChanges = !moving && landingDate != state.selectedDate && daySwipe.landingDate != state.selectedDate,
+                        )
                         }
                     }
                 },
@@ -413,7 +429,7 @@ private fun DaybookTitlePanel(
                 .semantics { contentDescription = "${month.year}年${month.monthValue}月，选择日期"; role = Role.Button }
                 .pixelClickable(onClick = onChooseDate), contentAlignment = Alignment.Center) {
                 listOf(0, if (swipe < 0) 1 else -1).forEach { delta ->
-                    val shown = month.plusMonths(delta.toLong())
+                    val shown = runCatching { month.plusMonths(delta.toLong()) }.getOrDefault(month)
                     val label = shown.month.getDisplayName(TextStyle.FULL, Locale.CHINA)
                     Text(if (large) "$label\n${shown.year}" else "$label ${shown.year} ▾",
                         modifier = Modifier.fillMaxWidth().graphicsLayer { translationX = (delta + swipe) * size.width }
@@ -473,7 +489,6 @@ private fun MonthGrid(
             }
             val leading = month.atDay(1).dayOfWeek.sundayIndex()
             val rows = (leading + month.lengthOfMonth() + 6) / 7
-            val previousMonth = month.minusMonths(1)
             repeat(rows) { row ->
                 Row(
                     Modifier
@@ -484,12 +499,10 @@ private fun MonthGrid(
                     repeat(7) { column ->
                         val cellIndex = row * 7 + column
                         val day = cellIndex - leading + 1
-                        val date = when {
-                            day < 1 -> previousMonth.atDay(previousMonth.lengthOfMonth() + day)
-                            day > month.lengthOfMonth() -> month.plusMonths(1).atDay(day - month.lengthOfMonth())
-                            else -> month.atDay(day)
-                        }
-                        CalendarDayCell(
+                        val date = runCatching { month.atDay(1).plusDays(day.toLong() - 1) }.getOrNull()
+                        if (date == null) {
+                            Spacer(Modifier.weight(1f))
+                        } else CalendarDayCell(
                             date = date,
                             inVisibleMonth = day in 1..month.lengthOfMonth(),
                             selected = date == selectedDate,
@@ -520,7 +533,10 @@ private fun MonthGrid(
     }
 }
 
-private data class TaskSnapshot(val date: LocalDate, val tasks: List<Task>)
+/** Each exiting surface keeps its own dated presentation, including errors and undo. */
+private data class TaskSnapshot(val state: DaybookUiState) {
+    val date: LocalDate? get() = state.tasksDate.takeIf { state.hasLoadedTasks }
+}
 
 @Composable
 private fun TaskPanel(
@@ -547,10 +563,9 @@ private fun TaskPanel(
     completionTransitions: DaybookCompletionTransitions? = null,
     onTaskCompletionRequested: ((Task, (Boolean) -> Unit) -> Unit)? = null,
 ) {
-    // Only successful results replace content. Pending/error states retain its original date.
-    val headingFocus = remember { FocusRequester() }
-    val snapshot = if (uiState.hasLoadedTasks) TaskSnapshot(uiState.tasksDate, uiState.tasks) else null
-    // This timer only controls feedback; results and task interaction are never delayed.
+    // Only successful results replace the displayed date; pending/error keeps the snapshot.
+    val snapshot = TaskSnapshot(uiState)
+    val pageGapPx = with(LocalDensity.current) { MomentMarkTokens.DaybookMonthPageGap.roundToPx() }
     val pendingDate = uiState.selectedDate.takeIf { enabled && uiState.isLoading && uiState.loadError == null && !firstLoad }
     var slowRequest by remember { mutableStateOf<Pair<LocalDate, Long>?>(null) }
     val pendingRequest = pendingDate?.let { it to uiState.taskRequestRevision }
@@ -561,95 +576,111 @@ private fun TaskPanel(
             slowRequest = pendingRequest
         }
     }
-    PixelPanel(Modifier.fillMaxWidth().testTag("daybook-task-panel").padding(top = MomentMarkTokens.DaybookTaskPanelMarginTop)) {
-        Column(Modifier.fillMaxWidth().padding(
-            horizontal = MomentMarkTokens.DaybookTaskPanelPaddingHorizontal,
-            vertical = MomentMarkTokens.DaybookTaskPanelPaddingVertical,
-        )) {
-            if (uiState.moveUndoAvailable) com.cch.momentmark.ui.components.PixelButton("已重新安排 · 撤销", onMoveUndo, Modifier.fillMaxWidth(), com.cch.momentmark.ui.components.PixelButtonVariant.Ghost)
-            Box(Modifier.fillMaxWidth()) {
-                AnimatedContent(
-                    targetState = snapshot,
-                    contentKey = { it?.date },
-                    transitionSpec = {
-                        val duration = if (animateDateChanges) MomentMarkTokens.MotionPageEnterMs else 0
-                        val from = initialState?.date
-                        val to = targetState?.date
-                        if (from != null && to != null && from != to) {
-                            val direction = if (to > from) 1 else -1
-                            (slideInHorizontally(tween(duration)) { width -> direction * width } togetherWith
-                                slideOutHorizontally(tween(duration)) { width -> -direction * width })
-                                .using(SizeTransform { _, _ -> tween(duration) })
-                        } else {
-                            (fadeIn(tween(duration)) togetherWith fadeOut(tween(duration)))
-                                .using(SizeTransform { _, _ -> tween(duration) })
-                        }
-                    },
-                    label = "daybookTasks",
-                ) { content ->
-                    val interactive = enabled && content != null && content.date == uiState.selectedDate &&
-                        !uiState.isLoading && uiState.loadError == null
-                    Column(Modifier.fillMaxWidth().testTag("daybook-task-content")
-                        .then(if (interactive) Modifier else Modifier.clearAndSetSemantics {
-                            contentDescription = if (content == null) { if (firstLoad) "首次加载任务" else "${uiState.selectedDate}的任务加载中，暂不可操作" } else "${content.date}的任务预览，暂不可操作"
-                        })) {
-                        val date = content?.date ?: uiState.selectedDate
-                        if (date == uiState.today) DaybookPendingControls(
-                            uiState.pendingTasks.filter { it.dueLocalDate < uiState.today },
-                            uiState.today, interactive,
-                            onMove = { task, target ->
-                                if (onPendingAction != null) onPendingAction(task,
-                                    if (target == uiState.today) PendingTaskAction.TODAY else PendingTaskAction.TOMORROW, uiState.today)
-                                else onTaskMove(task, target)
-                            },
-                            onComplete = { task ->
-                                if (onPendingAction != null) onPendingAction(task, PendingTaskAction.COMPLETE, uiState.today)
-                                else onTaskCompletionToggled(task)
-                            }, busy = uiState.pendingBusy, errors = uiState.pendingErrors,
-                            loadError = uiState.pendingLoadError, onRetry = onRetryPending, loading = !uiState.pendingLoaded,
-                            onEmptyDismiss = { headingFocus.requestFocus() })
-                        Box(Modifier.focusRequester(headingFocus).focusable()) {
-                            DaybookTaskHeading(date, uiState.today, content?.tasks.orEmpty().map { task ->
-                                completionTransitions?.entries?.get(CompletionKey(date, task.id))?.task ?: task
-                            },
-                                feedback = saveFeedback.takeIf { interactive })
-                        }
-                        when {
-                            content == null -> when {
-                                uiState.loadError != null -> Text("未能加载这一天的任务。",
-                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                firstLoad -> Text("▸ 正在加载任务…",
-                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                else -> Spacer(Modifier.height(MomentMarkTokens.SpaceUnit * 4))
+    // A landed month has already animated. Reset only on immediate handoffs, keeping
+    // that identity afterward so the next ordinary date change can still animate.
+    var handoffKey by remember { mutableStateOf<Pair<LocalDate, Boolean>?>(null) }
+    if (!animateDateChanges) handoffKey = uiState.selectedDate to uiState.hasLoadedTasks
+    // Animate the entire surface, not just its inner list. No local clipping: the
+    // panel's hard shadow extends right/bottom beyond its measured body, as before.
+    Box(Modifier.fillMaxWidth().testTag("daybook-task-panel").padding(top = MomentMarkTokens.DaybookTaskPanelMarginTop)) {
+        key(handoffKey) {
+            AnimatedContent(
+                targetState = snapshot,
+                contentKey = { it.date },
+                transitionSpec = {
+                    val duration = if (animateDateChanges) MomentMarkTokens.MotionPageEnterMs else 0
+                    val from = initialState.date
+                    val to = targetState.date
+                    if (from != null && to != null && from != to) {
+                        val direction = if (to > from) 1 else -1
+                        (slideInHorizontally(tween(duration)) { width -> direction * (width + pageGapPx) } togetherWith
+                            slideOutHorizontally(tween(duration)) { width -> -direction * (width + pageGapPx) })
+                            .using(SizeTransform(clip = false) { _, _ -> tween(duration) })
+                    } else {
+                        (fadeIn(tween(duration)) togetherWith fadeOut(tween(duration)))
+                            .using(SizeTransform(clip = false) { _, _ -> tween(duration) })
+                    }
+                },
+                label = "daybookTaskPanels",
+            ) { content ->
+                val state = content.state
+                val date = content.date ?: state.selectedDate
+                val currentPage = content.date == snapshot.date && state.selectedDate == uiState.selectedDate
+                val interactive = enabled && currentPage && content.date == uiState.selectedDate &&
+                    !uiState.isLoading && uiState.loadError == null && uiState.tasksDate == uiState.selectedDate
+                val headingFocus = remember { FocusRequester() }
+                Box(Modifier.testTag("daybook-task-page-$date")
+                    .then(if (enabled && currentPage) Modifier else Modifier.clearAndSetSemantics {})) {
+                    PixelPanel(Modifier.fillMaxWidth().testTag("daybook-task-surface")) {
+                        Column(Modifier.fillMaxWidth().padding(
+                            horizontal = MomentMarkTokens.DaybookTaskPanelPaddingHorizontal,
+                            vertical = MomentMarkTokens.DaybookTaskPanelPaddingVertical,
+                        )) {
+                            if (state.moveUndoAvailable) PixelButton("已重新安排 · 撤销", onMoveUndo, Modifier.fillMaxWidth(),
+                                com.cch.momentmark.ui.components.PixelButtonVariant.Ghost, enabled = interactive)
+                            Box(Modifier.fillMaxWidth()) {
+                                Column(Modifier.fillMaxWidth().testTag("daybook-task-content")
+                                    .then(if (interactive) Modifier else Modifier.clearAndSetSemantics {
+                                        contentDescription = if (content.date == null) {
+                                            if (firstLoad) "首次加载任务" else "${state.selectedDate}的任务加载中，暂不可操作"
+                                        } else "${content.date}的任务预览，暂不可操作"
+                                    })) {
+                                    if (date == state.today) DaybookPendingControls(
+                                        state.pendingTasks.filter { it.dueLocalDate < state.today },
+                                        state.today, interactive,
+                                        onMove = { task, target ->
+                                            if (onPendingAction != null) onPendingAction(task,
+                                                if (target == state.today) PendingTaskAction.TODAY else PendingTaskAction.TOMORROW, state.today)
+                                            else onTaskMove(task, target)
+                                        },
+                                        onComplete = { task ->
+                                            if (onPendingAction != null) onPendingAction(task, PendingTaskAction.COMPLETE, state.today)
+                                            else onTaskCompletionToggled(task)
+                                        }, busy = state.pendingBusy, errors = state.pendingErrors,
+                                        loadError = state.pendingLoadError, onRetry = onRetryPending, loading = !state.pendingLoaded,
+                                        onEmptyDismiss = { headingFocus.requestFocus() })
+                                    Box(Modifier.focusRequester(headingFocus).focusable()) {
+                                        DaybookTaskHeading(date, state.today, state.tasks.map { task ->
+                                            completionTransitions?.entries?.get(CompletionKey(date, task.id))?.task ?: task
+                                        }, feedback = saveFeedback.takeIf { interactive })
+                                    }
+                                    when {
+                                        content.date == null -> when {
+                                            state.loadError != null -> Text("未能加载这一天的任务。",
+                                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            firstLoad -> Text("▸ 正在加载任务…",
+                                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            else -> Spacer(Modifier.height(MomentMarkTokens.SpaceUnit * 4))
+                                        }
+                                        state.tasks.isEmpty() -> Text("这一天还没有任务掉落。",
+                                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(vertical = MomentMarkTokens.SpaceUnit * 2))
+                                        else -> DaybookTaskList(date, state.tasks, interactive,
+                                            onTaskCompletionToggled, onTaskEditRequested, onTaskSealRequested, executionPlans, clock, onLocate,
+                                            acceptedTaskId.takeIf { interactive }, transitions = completionTransitions,
+                                            requestCompletion = onTaskCompletionRequested, completionBusy = uiState.completionBusy)
+                                    }
+                                }
+                                if (currentPage && pendingRequest != null && slowRequest == pendingRequest) CircularProgressIndicator(
+                                    modifier = Modifier.align(Alignment.TopEnd).size(12.dp).testTag("daybook-slow-loading")
+                                        .clearAndSetSemantics { contentDescription = "$pendingDate 加载任务…" },
+                                    strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = .2f))
                             }
-                            content.tasks.isEmpty() -> Text("这一天还没有任务掉落。",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = MomentMarkTokens.SpaceUnit * 2))
-                            else -> DaybookTaskList(content.date, content.tasks, interactive,
-                                onTaskCompletionToggled, onTaskEditRequested, onTaskSealRequested, executionPlans, clock, onLocate, acceptedTaskId,
-                                transitions = completionTransitions, requestCompletion = onTaskCompletionRequested,
-                                completionBusy = uiState.completionBusy)
+                            state.loadError?.let { error ->
+                                Text("⚠ ${state.selectedDate} 加载失败：$error",
+                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                            }
+                            if (state.loadError != null) Text("重试", style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.heightIn(min = MomentMarkTokens.TouchTargetMin)
+                                    .pixelClickable(enabled = enabled && currentPage, role = Role.Button, onClick = onRetryTasks),
+                                color = MaterialTheme.colorScheme.primary)
+                            NewQuestEntry(onClick = onAcceptNewTask, enabled = interactive, modifier = Modifier.testTag("daybook-new-task"))
+                            state.errorMessage?.let { Text("⚠ $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
                         }
                     }
                 }
-                // Overlay the trailing corner, clear of the heading/date and the compact pending entry.
-                if (pendingRequest != null && slowRequest == pendingRequest) CircularProgressIndicator(
-                    modifier = Modifier.align(Alignment.TopEnd).size(12.dp).testTag("daybook-slow-loading")
-                        .clearAndSetSemantics { contentDescription = "$pendingDate 加载任务…" },
-                    strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = .2f))
             }
-            uiState.loadError?.let { error ->
-                Text("⚠ ${uiState.selectedDate} 加载失败：$error",
-                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-            }
-            if (uiState.loadError != null) Text("重试", style = MaterialTheme.typography.labelLarge,
-                modifier = Modifier.heightIn(min = MomentMarkTokens.TouchTargetMin)
-                    .pixelClickable(enabled = enabled, role = Role.Button, onClick = onRetryTasks), color = MaterialTheme.colorScheme.primary)
-            Box(Modifier.then(if (enabled) Modifier else Modifier.clearAndSetSemantics {})) {
-                NewQuestEntry(onClick = onAcceptNewTask, enabled = enabled && !uiState.isLoading)
-            }
-            uiState.errorMessage?.let { Text("⚠ $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
         }
     }
 }

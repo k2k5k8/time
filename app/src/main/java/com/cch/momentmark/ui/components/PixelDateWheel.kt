@@ -159,7 +159,7 @@ fun PixelDateWheel(
 }
 
 @Composable
-internal fun WheelAction(label: String, action: () -> Unit, modifier: Modifier, primary: Boolean, enabled: Boolean = true, compact: Boolean = false, icon: PixelButtonIcon? = null) {
+internal fun WheelAction(label: String, action: () -> Unit, modifier: Modifier, primary: Boolean, enabled: Boolean = true, compact: Boolean = false, icon: PixelButtonIcon? = null, fillSlot: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -171,12 +171,14 @@ internal fun WheelAction(label: String, action: () -> Unit, modifier: Modifier, 
     // Keep the input box fixed while only the panel body/shadow moves.
     Box(modifier.semantics { role = Role.Button }
         .pixelPressFeedback(pointerFeedback, enabled)
-        .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = action)) {
+        .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = action),
+        propagateMinConstraints = fillSlot) {
         PixelPanel(Modifier.offset { val pixels = shift.roundToPx(); IntOffset(pixels, pixels) },
             backgroundColor = if (activePress) foreground else background,
             variant = if (compact) PixelPanelVariant.Flat else PixelPanelVariant.Raised,
             borderWidth = if (compact) MomentMarkTokens.PxThinBorderWidth else MomentMarkTokens.PxBorderWidth,
             shadowOffset = MomentMarkTokens.PxShadowOffset - shift,
+            propagateMinConstraints = fillSlot,
         ) {
             Box(Modifier.fillMaxWidth().heightIn(min = if (compact) MomentMarkTokens.TouchTargetMin else 48.dp), contentAlignment = Alignment.Center) {
                 PixelButtonLabel(label, icon, if (activePress) background else foreground,

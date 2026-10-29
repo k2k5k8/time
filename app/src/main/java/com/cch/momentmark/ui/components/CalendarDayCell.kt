@@ -1,10 +1,12 @@
 package com.cch.momentmark.ui.components
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,6 +50,10 @@ fun CalendarDayCell(
     enabled: Boolean = true,
 ) {
     val pressInteraction = remember { MutableInteractionSource() }
+    val interactive = enabled && inVisibleMonth
+    val pointerFeedback = rememberPixelPressFeedback(interactive)
+    val interactionPressed = pressInteraction.collectIsPressedAsState()
+    val pressed = interactive && (interactionPressed.value || pointerFeedback.pressed)
     val scheme = MaterialTheme.colorScheme
     val outline = scheme.outline
 
@@ -80,7 +86,11 @@ fun CalendarDayCell(
             .fillMaxWidth()
             .aspectRatio(1f)
             // One date node owns both its summary and activation; dots and digits add no extra focus.
-            .then(if (inVisibleMonth) Modifier.pixelClickable(enabled = enabled, role = Role.Button, interactionSource = pressInteraction, onClick = onClick) else Modifier)
+            // Keep the hit box stationary; render feedback inside the moving panel body,
+            // below its digits and markers rather than above the whole subtree.
+            .pixelPressFeedback(pointerFeedback, interactive)
+            .then(if (inVisibleMonth) Modifier.clickable(enabled = enabled, role = Role.Button,
+                interactionSource = pressInteraction, indication = null, onClick = onClick) else Modifier)
             .clearAndSetSemantics {
                 contentDescription = semanticsText
                 role = Role.Button
@@ -98,6 +108,7 @@ fun CalendarDayCell(
     ) {
         Box(
             modifier = Modifier.fillMaxWidth().aspectRatio(1f).drawWithContent {
+                if (pressed) drawRect(scheme.secondary.copy(alpha = .32f))
                 drawContent()
                 val periods = summary?.periods.orEmpty()
                 val dot = MomentMarkTokens.DaybookDotSize.toPx()
@@ -108,10 +119,10 @@ fun CalendarDayCell(
                 val start = (size.width - width) / 2
                 val top = MomentMarkTokens.DaybookCellMarkerTopInset.toPx()
                 slots.forEachIndexed { index, period ->
-                    if (period in periods) drawRect(taskColors.calendarMarker(period, today),
+                    if (period in periods) drawRect(taskColors.calendarMarker(period),
                         Offset(start + index * (dot + gap), top), Size(dot, dot))
                 }
-                if (summary?.historyOnly == true) drawRect(if (today) scheme.onTertiary else scheme.onSurfaceVariant,
+                if (summary?.historyOnly == true) drawRect(scheme.onSurfaceVariant,
                     Offset((size.width - dot) / 2, top), Size(dot, dot))
             },
             contentAlignment = Alignment.Center,

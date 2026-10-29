@@ -36,10 +36,16 @@ data class TaskFormUiState(
     /** null = 新建；非空 = 编辑已有 Task，保存必须保留任务完成与生命周期事实。 */
     val editingTaskId: String? = null,
     val title: String = "",
-    // The supplied date and last confirmed arrangement are already valid.
+    // The supplied date is valid; new arrangements require an explicit choice.
     val dateConfirmed: Boolean = true,
     /** 展开的编辑分支；不参与有效安排或保存校验。 */
     val arrangementEditor: TaskArrangement? = null,
+    val arrangementChosen: Boolean = false,
+    /** Session-owned candidate; never used by submit before confirmation. */
+    val planTimeDraft: String? = null,
+    val planTimeNow: String = "09:00",
+    val arrangementError: Boolean = false,
+    val arrangementErrorRevision: Int = 0,
     val extrasAvailable: Boolean = false,
     val extrasOpen: Boolean = false,
     val advancedOpen: Boolean = false,
@@ -94,9 +100,9 @@ data class TaskFormUiState(
             planPeriod != TaskPlanPeriod.ANYTIME -> TaskArrangement.PERIOD
             else -> TaskArrangement.ANYTIME
         }
-    /** 候选分支优先显示，保存仍只使用最后确认的安排。 */
-    val selectedArrangement: TaskArrangement
-        get() = arrangementEditor ?: arrangement
+    /** Only confirmed values are selected; editing is a separate disclosure state. */
+    val selectedArrangement: TaskArrangement?
+        get() = arrangement.takeIf { arrangementChosen }
 }
 
 /** 日子簿新建/单日编辑写入边界；日期与跨日判断使用注入 Clock。 */
@@ -227,6 +233,7 @@ class TaskFormViewModel(
                     originDate = selectedDate,
                     title = task.title,
                     dateConfirmed = true,
+                    arrangementChosen = true,
                     extrasAvailable = true,
                     extrasOpen = task.note.isNotBlank() || task.difficulty != null,
                     dueDateText = formatUiDate(task.dueLocalDate),
@@ -273,14 +280,26 @@ class TaskFormViewModel(
     fun updateTitle(value: String) = _uiState.update { it.copy(title = value, errorMessage = null) }
     fun updateDate(value: String) = _uiState.update { if (it.repeatRuleId != null) it else it.copy(dueDateText = value, dateConfirmed = true, errorMessage = null) }
     fun confirmDate() = _uiState.update { it.copy(dateConfirmed = true) }
+    private fun canEditArrangement() = _uiState.value.let { !it.isLoading && !it.isSaving && !it.isSaved }
     fun chooseArrangement(value: TaskArrangement) {
+        if (!canEditArrangement()) return
         if (value == TaskArrangement.ANYTIME) { selectPeriod(TaskPlanPeriod.ANYTIME); return }
-        _uiState.update {
-            it.copy(arrangementEditor = if (it.arrangementEditor == value) null else value,
-                errorMessage = null)
-        }
+        val opening = _uiState.value.arrangementEditor != value
+        val draft = if (opening && value == TaskArrangement.TIME) initialTimeSelection(false).toString() else null
+        val now = currentMinute().toString()
+        _uiState.update { it.copy(arrangementEditor = value.takeIf { opening }, planTimeDraft = draft,
+            planTimeNow = now, errorMessage = null, arrangementError = false) }
     }
-    fun dismissArrangementEditor() = _uiState.update { it.copy(arrangementEditor = null) }
+    fun updatePlanTimeDraft(value: LocalTime) {
+        if (canEditArrangement() && _uiState.value.arrangementEditor == TaskArrangement.TIME)
+            _uiState.update { it.copy(planTimeDraft = value.withSecond(0).withNano(0).toString()) }
+    }
+    fun confirmPlanTimeDraft() {
+        if (canEditArrangement()) _uiState.value.planTimeDraft?.let(::updatePlanTime)
+    }
+    fun dismissArrangementEditor() {
+        if (canEditArrangement()) _uiState.update { it.copy(arrangementEditor = null, planTimeDraft = null) }
+    }
     fun toggleExtras() = _uiState.update { it.copy(extrasOpen = !it.extrasOpen) }
     fun toggleAdvanced() = _uiState.update { it.copy(advancedOpen = !it.advancedOpen) }
     fun toggleAdvancedEditor(editor: TaskAdvancedEditor) {
@@ -312,8 +331,18 @@ class TaskFormViewModel(
         activeEditor = if (!enabled && it.activeEditor == TaskAdvancedEditor.DEADLINE) null else it.activeEditor,
         errorMessage = null) }
     fun confirmDeadlineScope() { updateTime(_uiState.value.dueTimeText) }
-    fun selectPeriod(value: TaskPlanPeriod) = _uiState.update { it.copy(planPeriod = value, planTimeText = "", arrangementEditor = if (value == TaskPlanPeriod.ANYTIME) null else TaskArrangement.PERIOD, extrasAvailable = true, errorMessage = null) }
-    fun updatePlanTime(value: String) = _uiState.update { it.copy(planPeriod = TaskPlanPeriod.ANYTIME, planTimeText = value, arrangementEditor = null, extrasAvailable = true, errorMessage = null) }
+    fun selectPeriod(value: TaskPlanPeriod) {
+        if (!canEditArrangement()) return
+        _uiState.update { it.copy(planPeriod = value, planTimeText = "", arrangementChosen = true,
+            planTimeDraft = null, arrangementEditor = if (value == TaskPlanPeriod.ANYTIME) null else TaskArrangement.PERIOD,
+            extrasAvailable = true, errorMessage = null, arrangementError = false) }
+    }
+    fun updatePlanTime(value: String) {
+        if (!canEditArrangement()) return
+        _uiState.update { it.copy(planPeriod = TaskPlanPeriod.ANYTIME, planTimeText = value,
+            arrangementChosen = true, planTimeDraft = null, arrangementEditor = null,
+            extrasAvailable = true, errorMessage = null, arrangementError = false) }
+    }
     fun setImportant(value: Boolean) = _uiState.update { it.copy(important = value) }
     fun setAutoDefer(value: Boolean) = _uiState.update { it.copy(autoDefer = value && !it.repeating && it.repeatRuleId == null) }
     fun setRepeating(value: Boolean) = _uiState.update {
@@ -356,11 +385,13 @@ class TaskFormViewModel(
         if (error != null || date == null) {
             val editor = when {
                 error?.contains("截止") == true || error?.contains("最晚") == true -> TaskAdvancedEditor.DEADLINE
-                state.repeating && date != null && state.title.isNotBlank() -> TaskAdvancedEditor.REPEAT
+                error != "请选择执行安排" && state.repeating && date != null && state.title.isNotBlank() -> TaskAdvancedEditor.REPEAT
                 else -> null
             }
             _uiState.update { it.copy(errorMessage = error ?: "日期格式为 YYYY.MM.DD。",
-                activeEditor = editor ?: it.activeEditor, advancedOpen = editor != null || it.advancedOpen) }
+                activeEditor = editor ?: it.activeEditor, advancedOpen = editor != null || it.advancedOpen,
+                arrangementError = error == "请选择执行安排",
+                arrangementErrorRevision = it.arrangementErrorRevision + if (error == "请选择执行安排") 1 else 0) }
             return
         }
         val zone = state.zoneId ?: clock.zone
@@ -443,6 +474,7 @@ class TaskFormViewModel(
     private fun validate(state: TaskFormUiState, date: LocalDate?): String? {
         if (state.title.isBlank()) return "请填写任务名称。"
         if (date == null) return "日期格式为 YYYY.MM.DD。"
+        if (!state.arrangementChosen) return "请选择执行安排"
         if (state.planTimeText.isNotBlank() && !validMinute(state.planTimeText)) return "计划时间格式为 HH:MM。"
         if (state.deadlineEnabled || state.dueTimeText.isNotBlank()) {
             if (state.deadlineRepeating != state.repeating) return "请在截止中确认${if (state.repeating) "改为每个执行日当天截止" else "改为单次截止"}，或移除截止。"

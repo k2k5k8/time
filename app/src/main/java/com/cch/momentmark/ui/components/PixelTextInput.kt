@@ -3,6 +3,7 @@ package com.cch.momentmark.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -66,6 +67,8 @@ fun PixelTextInput(
     enabled: Boolean = true,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     minInputHeight: Dp = 0.dp,
+    /** Date-number opt-in: total hit height includes padding; center the single-line value. */
+    compact: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     val extended = LocalMmExtendedColors.current
@@ -97,7 +100,7 @@ fun PixelTextInput(
         else -> scheme.outline
     }
     val selectionColors = TextSelectionColors(
-        handleColor = scheme.outline,
+        handleColor = if (compact) scheme.onSurface else scheme.outline,
         backgroundColor = scheme.secondary.copy(alpha = MomentMarkTokens.AlphaDisabled),
     )
     // design.html：NAME 为 `.mono{font-size:14px;font-weight:700}`；LORE 为
@@ -133,7 +136,7 @@ fun PixelTextInput(
                 ) else Modifier),
         ) {
             // label 行：左 fieldlabel、右可选 mono 提示（HTML `justify-content:space-between`）。
-            Row(
+            if (!compact || label.isNotBlank()) Row(
                 modifier = Modifier.fillMaxWidth().then(labelModifier),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -159,7 +162,7 @@ fun PixelTextInput(
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .padding(top = MomentMarkTokens.FormLabelToInputGap)
+                        .padding(top = if (compact && label.isBlank()) 0.dp else MomentMarkTokens.FormLabelToInputGap)
                         .then(fieldHeightModifier)
                         .background(extended.inputSurface)
                         .border(MomentMarkTokens.PxBorderWidth, borderColor)
@@ -170,9 +173,11 @@ fun PixelTextInput(
                             layoutResult = layoutResult,
                             selectionEnd = fieldValue.selection.end,
                             visible = focused && cursorVisible,
-                            color = scheme.outline,
+                            color = if (compact) scheme.onSurface else scheme.outline,
                             offsetX = MomentMarkTokens.FormInputPaddingHorizontal,
-                            offsetY = MomentMarkTokens.FormInputPaddingVertical,
+                            offsetY = if (compact) with(LocalDensity.current) {
+                                maxOf(4.dp, (minInputHeight - (layoutResult?.size?.height ?: 0).toDp()) / 2)
+                            } else MomentMarkTokens.FormInputPaddingVertical,
                         ),
                 ) {
                     BasicTextField(
@@ -184,29 +189,30 @@ fun PixelTextInput(
                         singleLine = singleLine,
                         keyboardOptions = keyboardOptions,
                         enabled = enabled,
-                        textStyle = fieldTextStyle.copy(color = scheme.onSurface),
+                        textStyle = fieldTextStyle.copy(color = scheme.onSurface, textAlign = if (compact) TextAlign.Center else TextAlign.Start),
                         cursorBrush = SolidColor(androidx.compose.ui.graphics.Color.Transparent),
                         onTextLayout = { layoutResult = it },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(
+                            .then(if (compact) Modifier else Modifier.padding(
                                 horizontal = MomentMarkTokens.FormInputPaddingHorizontal,
                                 vertical = MomentMarkTokens.FormInputPaddingVertical,
-                            )
-                            .heightIn(min = minInputHeight)
+                            ).heightIn(min = minInputHeight))
                             .bringIntoViewRequester(cursorRequester)
                             .semantics { this.contentDescription = contentDescription },
                         decorationBox = { innerTextField ->
-                            if (fieldValue.text.isEmpty() && !focused) {
-                                Text(
+                            @Composable fun valueContent() {
+                                if (fieldValue.text.isEmpty() && !focused) Text(
                                     text = placeholder,
-                                    style = fieldTextStyle.copy(
-                                        fontWeight = FontWeight.Normal,
-                                    ),
+                                    style = fieldTextStyle.copy(fontWeight = FontWeight.Normal),
                                     color = scheme.onSurfaceVariant,
                                 )
+                                innerTextField()
                             }
-                            innerTextField()
+                            if (compact) Box(Modifier.fillMaxWidth().heightIn(min = minInputHeight)
+                                .padding(horizontal = MomentMarkTokens.FormInputPaddingHorizontal, vertical = 4.dp),
+                                contentAlignment = Alignment.Center) { valueContent() }
+                            else valueContent()
                         },
                     )
                 }

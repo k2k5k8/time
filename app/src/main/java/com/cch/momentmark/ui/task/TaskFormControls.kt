@@ -17,6 +17,7 @@ internal fun TaskFormAction(
     selectedColors: MmSemanticColor? = null,
     editing: Boolean? = null,
     shortLabel: Boolean = false,
+    fillSlot: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     // Disclosure is a visual state, not a business selection or an enabled feature.
@@ -39,7 +40,7 @@ internal fun TaskFormAction(
         editing?.let { stateDescription = "${if (selected == true) "已启用" else "未启用"}，${if (it) "正在编辑" else "已收起"}" }
         if (enabled) onClick(label) { onClick(); true } else disabled()
     }, PixelButtonVariant.Ghost, enabled, icon = icon, selected = sunken,
-        selectedColors = selectionColors, layout = if (field) PixelButtonLayout.Regular else PixelButtonLayout.Compact)
+        selectedColors = selectionColors, layout = if (field || fillSlot) PixelButtonLayout.Regular else PixelButtonLayout.Compact)
 }
 
 internal fun TaskFormUiState.advancedSummary(): String = listOfNotNull(

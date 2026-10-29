@@ -40,7 +40,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
-import com.cch.momentmark.ui.components.PageTitlePanel
 import com.cch.momentmark.ui.components.PixelButton
 import com.cch.momentmark.ui.components.PixelButtonIcon
 import com.cch.momentmark.ui.components.PixelButtonVariant
@@ -207,20 +206,9 @@ internal fun TaskFormContent(
                 // 字段间距 = SpaceCard(10dp)，与 design `.form-scroll` 各 `.px` 之间的 10px 一致。
                 verticalArrangement = Arrangement.spacedBy(MomentMarkTokens.SpaceCard),
             ) {
-                PageTitlePanel(
-                    title = if (state.editingTaskId == null) "接受新任务" else "编辑任务",
-                    onBack = onBack,
-                    backTouchTarget = backTouchTarget,
-                    compact = true,
-                    hudFollowsTitle = true,
-                    hud = runCatching { LocalDate.parse(state.dueDateText.replace('.', '-')) }.getOrNull()?.let { date ->
-                        if (date.year == LocalDate.parse(state.quickTodayDateText.replace('.', '-')).year) "%02d.%02d".format(date.monthValue, date.dayOfMonth) else state.dueDateText
-                    },
-                    backContentDescription = "返回日子簿",
-                    modifier = Modifier.testTag("task-form-header"),
-                )
+                TaskFormHeader(state, onBack, backTouchTarget)
 
-                // Task title remains the only required input.
+                // New sessions require a title and an explicitly confirmed arrangement.
                 PixelTextInput(
                     label = "任务名称",
                     value = state.title,
@@ -233,7 +221,6 @@ internal fun TaskFormContent(
                 planning {
                     TaskFormReveal(state.extrasAvailable || state.editingTaskId != null, "form-extras") {
                         TaskFormSection("task-section-extras") {
-                            TaskFormSectionLabel("附加信息")
                             TaskFormAction(state.extrasSummary(),
                                 { if (onExtrasToggle != null) onExtrasToggle() else localExtrasOpen = !localExtrasOpen },
                                 Modifier.fillMaxWidth(), PixelButtonIcon.Note,
@@ -268,7 +255,7 @@ internal fun TaskFormContent(
                 }
 
                 // 错误提示
-                state.errorMessage?.let {
+                state.errorMessage?.takeUnless { state.arrangementError }?.let {
                     Text(
                         text = "⚠ $it",
                         style = MaterialTheme.typography.bodySmall,

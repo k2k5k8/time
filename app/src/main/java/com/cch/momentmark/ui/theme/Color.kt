@@ -67,6 +67,9 @@ val MmDangerContainerDark = Color(0xFF4A1D20)
 val MmOnDangerContainerDark = Color(0xFFFFD9DA)
 
 // ── 日子簿语义色：点 / 浅容器 / 可读前景 ────────────────────
+// Calendar-only orange stays distinguishable on both the surface and today's gold.
+val MmCalendarMiddayLight = Color(0xFFB85C00)
+val MmCalendarMiddayDark = Color(0xFFC06A00)
 val MmAmberContainerLight = Color(0xFFFFE9CC)
 val MmOnAmberContainerLight = Color(0xFF713B00)
 val MmAmberContainerDark = Color(0xFF573500)

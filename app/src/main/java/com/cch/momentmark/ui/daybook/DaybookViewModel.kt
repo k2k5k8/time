@@ -49,6 +49,7 @@ data class DaybookUiState(
     val hasLoadedTasks: Boolean = !isLoading,
     val loadError: String? = null,
     val monthPreviews: Map<LocalDate, DaybookTaskPreview> = emptyMap(),
+    val dayPreviews: Map<LocalDate, DaybookTaskPreview> = emptyMap(),
     val allTaskDates: Set<LocalDate> = taskDates,
     val calendarMonths: Map<YearMonth, CalendarMonthState> = emptyMap(),
     val pendingTasks: List<Task> = emptyList(),
@@ -123,6 +124,9 @@ class DaybookViewModel(
                     isLoading = false,
                     hasLoadedTasks = true,
                     allTaskDates = fixtureTasks.map(Task::dueLocalDate).toSet(),
+                    dayPreviews = listOf(-1, 1).mapNotNull { adjacentDay(fixtureToday, it) }.associateWith { adjacent ->
+                        DaybookTaskPreview(fixtureTasks.filter { it.dueLocalDate == adjacent })
+                    },
                     monthPreviews = listOf(-1L, 1L).associate { delta ->
                         val adjacent = DateWheelSelection(fixtureToday, state.dayIntent)
                             .inMonth(YearMonth.from(fixtureToday).plusMonths(delta)).date
@@ -147,7 +151,7 @@ class DaybookViewModel(
                 }.collect { result ->
                     if (result.request != (visibleMonth.value to calendarRevision.value)) return@collect
                     val month = result.request.first
-                    val months = (-1L..1L).map { month.plusMonths(it) }
+                    val months = (-1L..1L).mapNotNull { runCatching { month.plusMonths(it) }.getOrNull() }
                     if (result.range != null) {
                         calendarRefreshAt.value = result.range.nextRefreshAt
                         projectedDates = result.range.days.filterValues { it.taskCount > 0 || it.movedCount > 0 }.keys
@@ -166,19 +170,36 @@ class DaybookViewModel(
                 // Same repository/DAO ordering as the current day. Never query or write from drawing.
                 dateRequest.flatMapLatest { request ->
                     val anchor = DateWheelSelection(request.date, _uiState.value.dayIntent)
-                    val dates = listOf(-1L, 1L).map { anchor.inMonth(YearMonth.from(request.date).plusMonths(it)).date }
-                    fun preview(date: LocalDate) = repository.observeForDate(date)
+                    val dates = listOf(-1L, 1L).mapNotNull { delta ->
+                        runCatching { anchor.inMonth(YearMonth.from(request.date).plusMonths(delta)).date }.getOrNull()
+                    }
+                    combine(dates.map { date -> repository.observeForDate(date)
                         .map { DaybookTaskPreview(it) }
                         .onStart { emit(DaybookTaskPreview(null)) }
                         .catch { error ->
                             if (error is CancellationException) throw error
                             emit(DaybookTaskPreview(null, error.message ?: "任务预览加载失败"))
                         }
-                    combine(preview(dates[0]), preview(dates[1])) { previous, next ->
-                        request to mapOf(dates[0] to previous, dates[1] to next)
-                    }
+                    }) { previews -> request to dates.zip(previews.toList()).toMap() }
                 }.collect { (request, previews) ->
                     if (request == dateRequest.value) _uiState.update { it.copy(monthPreviews = previews) }
+                }
+            }
+            viewModelScope.launch {
+                // Actual adjacent dates are independent of the month/day-intent previews.
+                dateRequest.flatMapLatest { request ->
+                    val dates = listOf(-1, 1).mapNotNull { adjacentDay(request.date, it) }
+                    combine(dates.map { date ->
+                        repository.observeForDate(date)
+                            .map { DaybookTaskPreview(it) }
+                            .onStart { emit(DaybookTaskPreview(null)) }
+                            .catch { error ->
+                                if (error is CancellationException) throw error
+                                emit(DaybookTaskPreview(null, error.message ?: "任务预览加载失败"))
+                            }
+                    }) { previews -> request to dates.zip(previews.toList()).toMap() }
+                }.collect { (request, previews) ->
+                    if (request == dateRequest.value) _uiState.update { it.copy(dayPreviews = previews) }
                 }
             }
             viewModelScope.launch {
@@ -271,7 +292,7 @@ class DaybookViewModel(
         require(date.dayOfMonth == dayIntent.coerceAtMost(YearMonth.from(date).lengthOfMonth()))
         val changed = date != selectedDate.value
         val intentChanged = dayIntent != _uiState.value.dayIntent
-        val preview = _uiState.value.monthPreviews[date]?.tasks
+        val preview = _uiState.value.dayPreviews[date]?.tasks ?: _uiState.value.monthPreviews[date]?.tasks
         savedStateHandle["daybook.date"] = date.toString()
         savedStateHandle["daybook.intent"] = dayIntent
         _uiState.update { state -> state.copy(
@@ -300,6 +321,9 @@ class DaybookViewModel(
                     hasLoadedTasks = true,
                     isLoading = false,
                     allTaskDates = fixtureTasks.map(Task::dueLocalDate).toSet(),
+                    dayPreviews = listOf(-1, 1).mapNotNull { adjacentDay(date, it) }.associateWith { adjacent ->
+                        DaybookTaskPreview(fixtureTasks.filter { it.dueLocalDate == adjacent })
+                    },
                     monthPreviews = listOf(-1L, 1L).associate { delta ->
                         val adjacent = DateWheelSelection(date, dayIntent).inMonth(YearMonth.from(date).plusMonths(delta)).date
                         adjacent to DaybookTaskPreview(fixtureTasks.filter { it.dueLocalDate == adjacent })

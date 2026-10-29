@@ -38,6 +38,7 @@ data class MmTaskColors(
     val mediumEffort: MmSemanticColor,
     val heavyEffort: MmSemanticColor,
     val important: MmSemanticColor,
+    val calendarMidday: Color = midday.accent,
 ) {
     fun period(period: TaskPlanPeriod): MmSemanticColor = when (period) {
         TaskPlanPeriod.ANYTIME -> anytime
@@ -45,9 +46,9 @@ data class MmTaskColors(
         TaskPlanPeriod.MIDDAY -> midday
         TaskPlanPeriod.EVENING -> evening
     }
-    // The calendar's today fill is gold in both themes; use the same hues' dark inks on it.
-    fun calendarMarker(period: TaskPlanPeriod, today: Boolean): Color =
-        if (today) LightTaskColors.period(period).onContainer else this.period(period).accent
+    // A marker keeps the same opaque theme color on ordinary, today and pressed cells.
+    fun calendarMarker(period: TaskPlanPeriod): Color =
+        if (period == TaskPlanPeriod.MIDDAY) calendarMidday else this.period(period).accent
 
     fun effort(value: Int): MmSemanticColor = when (value) {
         1 -> lightEffort
@@ -66,6 +67,7 @@ internal val LightTaskColors = MmTaskColors(
     MmSemanticColor(MmEffortMediumLight, MmEffortMediumContainerLight, MmOnEffortMediumContainerLight),
     MmSemanticColor(MmEffortHeavyLight, MmEffortHeavyContainerLight, MmOnEffortHeavyContainerLight),
     MmSemanticColor(MmGoldLight, MmGoldContainerLight, MmOnGoldContainerLight),
+    calendarMidday = MmCalendarMiddayLight,
 )
 internal val DarkTaskColors = MmTaskColors(
     MmSemanticColor(MmHpGreenDark, MmHpContainerDark, MmOnHpContainerDark),
@@ -76,6 +78,7 @@ internal val DarkTaskColors = MmTaskColors(
     MmSemanticColor(MmEffortMediumDark, MmEffortMediumContainerDark, MmOnEffortMediumContainerDark),
     MmSemanticColor(MmEffortHeavyDark, MmEffortHeavyContainerDark, MmOnEffortHeavyContainerDark),
     MmSemanticColor(MmGoldDark, MmGoldContainerDark, MmOnGoldContainerDark),
+    calendarMidday = MmCalendarMiddayDark,
 )
 
 /**
