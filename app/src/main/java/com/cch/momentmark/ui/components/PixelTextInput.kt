@@ -76,7 +76,11 @@ fun PixelTextInput(
     var focused by remember { mutableStateOf(false) }
     var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
     // 闪烁相位与方块光标由 PixelCursor 统一提供，避免各表单各写一套（与 DueCell 共用）。
-    val cursorVisible = rememberPixelCursorVisible(focused)
+    // Draw blinking locally; a selection range is rendered by the text field without a second caret.
+    val cursorVisible = rememberPixelCursorPhase(
+        focused && fieldValue.selection.collapsed && enabled,
+        fieldValue.selection.end,
+    )
     val cursorRequester = remember { BringIntoViewRequester() }
     val cursorMargin = with(LocalDensity.current) { MomentMarkTokens.SpaceUnit.toPx() }
     LaunchedEffect(followCursor, focused, fieldValue, layoutResult) {
@@ -172,7 +176,7 @@ fun PixelTextInput(
                         .pixelBlockCursor(
                             layoutResult = layoutResult,
                             selectionEnd = fieldValue.selection.end,
-                            visible = focused && cursorVisible,
+                            visible = cursorVisible,
                             color = if (compact) scheme.onSurface else scheme.outline,
                             offsetX = MomentMarkTokens.FormInputPaddingHorizontal,
                             offsetY = if (compact) with(LocalDensity.current) {

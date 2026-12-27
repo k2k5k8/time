@@ -10,10 +10,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.cch.momentmark.ui.theme.MomentMarkTokens
 
@@ -32,23 +31,25 @@ fun PixelConfirmationDialog(
     onDismiss: () -> Unit,
     dismissLabel: String = "继续冒险",
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
+    var closing by remember { mutableStateOf(false) }
+    fun finish(action: () -> Unit) { if (!closing) { closing = true; action() } }
+    PixelMotionDialog(
+        onDismissRequest = { finish(onDismiss) },
+        visible = !closing,
         properties = DialogProperties(
             dismissOnBackPress = true,
             dismissOnClickOutside = true,
             usePlatformDefaultWidth = false,
         ),
-    ) {
+    ) { visual ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.scrim.copy(alpha = MomentMarkTokens.AlphaScrim))
                 .padding(MomentMarkTokens.SpaceSection),
             contentAlignment = Alignment.Center,
         ) {
             PixelPanel(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.then(visual).fillMaxWidth(),
                 backgroundColor = MaterialTheme.colorScheme.surface,
                 borderColor = MaterialTheme.colorScheme.outline,
                 shadowOffset = MomentMarkTokens.PxShadowOffsetLarge,
@@ -82,13 +83,15 @@ fun PixelConfirmationDialog(
                     ) {
                         PixelButton(
                             label = dismissLabel,
-                            onClick = onDismiss,
+                            onClick = { finish(onDismiss) },
+                            enabled = !closing,
                             variant = PixelButtonVariant.Ghost,
                             modifier = Modifier.weight(1f),
                         )
                         PixelButton(
                             label = confirmLabel,
-                            onClick = onConfirm,
+                            onClick = { finish(onConfirm) },
+                            enabled = !closing,
                             variant = PixelButtonVariant.Danger,
                             modifier = Modifier.weight(1f),
                         )

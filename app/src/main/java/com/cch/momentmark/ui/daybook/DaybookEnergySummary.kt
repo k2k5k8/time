@@ -5,13 +5,16 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import com.cch.momentmark.domain.model.Task
-import com.cch.momentmark.domain.model.RepeatDisplay
 import com.cch.momentmark.ui.theme.*
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -23,8 +26,18 @@ internal data class DaybookEnergySummary(val light: Int, val medium: Int, val he
     val description get() = "未完成任务精力投入：轻量 $light 项，适中 $medium 项，费力 $heavy 项；未设置不计入"
 }
 internal fun summarizeDaybookEnergy(tasks: List<Task>): DaybookEnergySummary {
-    val pending = tasks.filter { !it.isCompleted && it.deletedAt == null && it.movedTo == null && !it.isSkipped && it.repeatDisplay != RepeatDisplay.UNRECORDED }
-    return DaybookEnergySummary(pending.count { it.difficulty == 1 }, pending.count { it.difficulty == 2 }, pending.count { it.difficulty == 3 })
+    var light = 0
+    var medium = 0
+    var heavy = 0
+    for (task in tasks) {
+        if (task.isCompleted || !task.belongsToDaybookList()) continue
+        when (task.difficulty) {
+            1 -> light++
+            2 -> medium++
+            3 -> heavy++
+        }
+    }
+    return DaybookEnergySummary(light, medium, heavy)
 }
 
 /** 日期跟随已展示的任务快照；跨年时明确年份。 */
@@ -40,7 +53,7 @@ internal fun DaybookTaskHeading(
     tasks: List<Task>,
     feedback: String? = null,
 ) {
-    val summary = summarizeDaybookEnergy(tasks)
+    val summary = remember(tasks) { summarizeDaybookEnergy(tasks) }
     val style = MaterialTheme.typography.labelSmall.copy(
         fontSize = MomentMarkTokens.DaybookTaskPanelTitleFontSize,
         lineHeight = MomentMarkTokens.DaybookTaskPanelTitleLineHeight,
@@ -53,7 +66,9 @@ internal fun DaybookTaskHeading(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(MomentMarkTokens.SpaceUnit)) {
             Text(feedback?.let { "✓ $it" } ?: if (date == today) "▸ 今日掉落" else "▸ 当日掉落",
-                Modifier.weight(1f).testTag("daybook-task-title"), style = style,
+                Modifier.weight(1f).testTag("daybook-task-title")
+                    .then(if (feedback != null) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
+                style = style,
                 color = LocalMmExtendedColors.current.goldInk)
             Text(daybookTaskDateLabel(date, today), Modifier.testTag("daybook-task-date"),
                 style = style, color = MaterialTheme.colorScheme.onSurfaceVariant)

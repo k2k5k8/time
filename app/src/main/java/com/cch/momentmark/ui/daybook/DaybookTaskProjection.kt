@@ -30,13 +30,17 @@ data class DaybookTaskProjection(val sections: List<DaybookTaskSection>, val com
 
 fun taskDeadlineState(task: Task, now: Instant) = com.cch.momentmark.domain.model.taskDeadlineState(task, now)
 
+/** Executable and completed lists both exclude history rows and sealed records. */
+internal fun Task.belongsToDaybookList() =
+    movedTo == null && deletedAt == null && !isSkipped && repeatDisplay != RepeatDisplay.UNRECORDED
+
 fun projectDaybookTasks(tasks: List<Task>, clock: Clock, plans: Map<String, TaskExecutionPlan> = emptyMap(),
     date: LocalDate? = null, completionHolds: List<CompletionHold> = emptyList()): DaybookTaskProjection {
     fun plan(task: Task) = plans[task.id] ?: task.executionPlan()
     val now = clock.instant()
     val future = date != null && date > LocalDate.now(clock)
     val held = completionHolds.associateBy { it.task.id }
-    val active = tasks.map { held[it.id]?.task ?: it }.filter { it.movedTo == null && it.deletedAt == null && !it.isSkipped && it.repeatDisplay != com.cch.momentmark.domain.model.RepeatDisplay.UNRECORDED }
+    val active = tasks.map { held[it.id]?.task ?: it }.filter { it.belongsToDaybookList() }
     val routineIds = if (future) active.filter {
         !it.isCompleted && it.repeatRuleId != null && it.repeatContext?.daily == true && it.repeatContext.hasException == false &&
             !plan(it).important && taskDeadlineState(it, now) !in setOf(TaskDeadlineState.OVERDUE, TaskDeadlineState.SOON)

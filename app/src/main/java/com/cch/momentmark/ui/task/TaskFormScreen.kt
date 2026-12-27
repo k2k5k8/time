@@ -60,12 +60,14 @@ fun TaskFormScreen(
     onBack: (() -> Unit)? = null,
     selectedDate: LocalDate? = null,
     onAccepted: (String) -> Unit = {},
+    active: Boolean = true,
 ) {
     val state by viewModel.uiState.collectAsState()
     val viewModelContext = LocalView.current.context
     var started by rememberSaveable(taskId) { mutableStateOf(false) }
     val latestSaved by androidx.compose.runtime.rememberUpdatedState(onSaved)
     val latestAccepted by androidx.compose.runtime.rememberUpdatedState(onAccepted)
+    val latestActive by androidx.compose.runtime.rememberUpdatedState(active)
     val activity = remember(viewModelContext) {
         generateSequence(viewModelContext) { (it as? ContextWrapper)?.baseContext }
             .filterIsInstance<androidx.activity.ComponentActivity>().first()
@@ -78,7 +80,7 @@ fun TaskFormScreen(
     }
     val finish = {
         val saved = viewModel.uiState.value
-        viewModel.consumeSaved()?.let { date ->
+        if (latestActive) viewModel.consumeSaved()?.let { date ->
             if (saved.editingTaskId == null && saved.savedDueDate == date) saved.savedTaskId?.let(latestAccepted)
             latestSaved(date)
         }
@@ -87,7 +89,7 @@ fun TaskFormScreen(
     val returnToDaybook: () -> Unit = {
         if (viewModel.uiState.value.savedDueDate != null) latestFinish() else onBack?.invoke()
     }
-    androidx.activity.compose.BackHandler(enabled = onBack != null) { returnToDaybook() }
+    androidx.activity.compose.BackHandler(enabled = onBack != null && active) { returnToDaybook() }
     DisposableEffect(lifecycle) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP && !activity.isChangingConfigurations) latestFinish()
@@ -95,20 +97,19 @@ fun TaskFormScreen(
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    var feedbackStarted by rememberSaveable(taskId) { mutableStateOf(false) }
-    LaunchedEffect(viewModel, taskId) {
+    LaunchedEffect(viewModel, taskId, active) {
+        if (!active) return@LaunchedEffect
         // 先初始化本次表单，再监听成功，不能把上次退出后的事件送给新表单。
-        if (!started || !viewModel.hasSession) {
+        val session = viewModel.uiState.value
+        // Restored saveable inputs may belong to a departed form. Match the requested
+        // identity and keep only an active or still-unconsumed successful session.
+        if (!started || !viewModel.hasSession || session.editingTaskId != taskId ||
+            (session.isSaved && session.savedDueDate == null)) {
             viewModel.start(taskId, selectedDate ?: LocalDate.parse(state.quickTodayDateText.replace('.', '-')))
             started = true
         }
         viewModel.uiState.map { it.savedDueDate }.filterNotNull().collect {
-            val scale = android.provider.Settings.Global.getFloat(
-                viewModelContext.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
-            if (!feedbackStarted && scale > 0f && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
-                feedbackStarted = true
-                kotlinx.coroutines.delay(((if (taskId == null) MomentMarkTokens.TaskAcceptFeedbackMs else MomentMarkTokens.TaskEditFeedbackMs) * scale).toLong())
-            }
+            // Storage success owns the handoff; decoration must not postpone navigation.
             if (!activity.isChangingConfigurations && lifecycle.currentState != androidx.lifecycle.Lifecycle.State.DESTROYED) latestFinish()
         }
     }
@@ -124,7 +125,6 @@ fun TaskFormScreen(
             planning = { extras -> TaskPlanningPanel(state, viewModel, extras) },
             onExtrasToggle = viewModel::toggleExtras,
         )
-        if (state.savedDueDate != null) TaskSaveFeedback(state.editingTaskId != null)
     }
 }
 
@@ -225,7 +225,7 @@ internal fun TaskFormContent(
                                 { if (onExtrasToggle != null) onExtrasToggle() else localExtrasOpen = !localExtrasOpen },
                                 Modifier.fillMaxWidth(), PixelButtonIcon.Note,
                                 enabled = !state.isLoading && !state.isSaving && !state.isSaved, expanded = extrasOpen, field = true)
-                            TaskFormReveal(extrasOpen, "form-note", headingBottom = extrasHeadingBottom) {
+                            TaskFormReveal(extrasOpen, "form-note", headingBottom = { extrasHeadingBottom }) {
                                 // Notes stay in state when their disclosure is collapsed.
                                 PixelTextInput(
                                     label = "备注",

@@ -12,7 +12,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
  */
 @Database(
     entities = [MomentEntity::class, TaskEntity::class, GroupEntity::class, TaskRepeatRuleEntity::class, TaskRepeatBreakEntity::class, TaskScheduleChangeEntity::class, TaskRepeatExceptionEntity::class],
-    version = 10,
+    version = 11,
     exportSchema = true,
 )
 abstract class MomentMarkDatabase : RoomDatabase() {
@@ -164,6 +164,23 @@ abstract class MomentMarkDatabase : RoomDatabase() {
             }
         }
 
+        /** Persist group icons independently from display order; no Moment or Task facts are rewritten. */
+        val MIGRATION_10_11 = object : androidx.room.migration.Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `groups` ADD COLUMN `iconKey` TEXT NOT NULL DEFAULT 'default'")
+                val names = listOf(
+                    "study" to "学业", "heart" to "生活", "travel" to "旅行", "work" to "工作",
+                    "family" to "家庭", "health" to "健康", "memory" to "纪念", "inspire" to "灵感",
+                )
+                names.forEach { (key, name) ->
+                    db.execSQL("UPDATE `groups` SET `iconKey` = ? WHERE trim(name) = ? OR lower(trim(name)) = ?", arrayOf(key, name, key))
+                }
+                names.forEach { (key, _) ->
+                    db.execSQL("UPDATE `groups` SET `iconKey` = ? WHERE iconKey = 'default' AND lower(id) = ?", arrayOf(key, key))
+                }
+            }
+        }
+
         fun create(context: Context): MomentMarkDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
@@ -179,6 +196,7 @@ abstract class MomentMarkDatabase : RoomDatabase() {
                 .addMigrations(MIGRATION_7_8)
                 .addMigrations(MIGRATION_8_9)
                 .addMigrations(MIGRATION_9_10)
+                .addMigrations(MIGRATION_10_11)
                 .build()
     }
 }

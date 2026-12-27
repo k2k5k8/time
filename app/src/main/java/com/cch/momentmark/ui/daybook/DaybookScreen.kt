@@ -10,6 +10,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.SeekableTransitionState
+import androidx.compose.animation.core.rememberTransition
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -20,6 +22,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.onSizeChanged
@@ -52,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.Saver
@@ -83,12 +87,22 @@ import com.cch.momentmark.ui.components.PixelStatusHud
 import com.cch.momentmark.ui.theme.LocalMmExtendedColors
 import com.cch.momentmark.ui.theme.MmNoFontPadding
 import com.cch.momentmark.ui.theme.MomentMarkTokens
+import com.cch.momentmark.ui.theme.LocalMotionPolicy
+import com.cch.momentmark.ui.theme.MotionPolicy
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
+
+private data class MonthSettleRequest(
+    val date: LocalDate,
+    val dayIntent: Int,
+    val pickerVisible: Boolean,
+    val month: YearMonth,
+    val delta: Long,
+)
 
 /** J ⑤ 日子簿：真实 Task 按所属日期显示，切日只改变查询，绝不迁移过期任务。 */
 @Composable
@@ -125,6 +139,8 @@ fun DaybookScreen(
     saveFeedback: String? = null,
     onTaskCompletionRequested: ((Task, (Boolean) -> Unit) -> Unit)? = null,
 ) {
+    val motion = LocalMotionPolicy.current == MotionPolicy.Full
+    val latestMotion by rememberUpdatedState(motion)
     val completionTransitions = remember(uiState.selectedDate) { DaybookCompletionTransitions() }
     DaybookCompletionEffects(completionTransitions, uiState.tasks)
     val pageScroll = rememberScrollState()
@@ -150,35 +166,70 @@ fun DaybookScreen(
     var landingDate by remember { mutableStateOf<LocalDate?>(null) }
     // A committed date starts at its own origin in the same composition. Resetting
     // only in LaunchedEffect draws the new month with the old +/-1 offset for a frame.
-    var swipe by remember(uiState.selectedDate, uiState.dayIntent, pickerVisible) { mutableStateOf(0f) }
-    var swipeWidth by remember { mutableStateOf(1f) }
+    var swipe by remember(uiState.selectedDate, uiState.dayIntent, pickerVisible) { mutableFloatStateOf(0f) }
+    var swipeWidth by remember { mutableFloatStateOf(1f) }
     val pageGapPx = with(LocalDensity.current) { MomentMarkTokens.DaybookMonthPageGap.roundToPx() }
     var cancelled by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
     var settling by remember { mutableStateOf(false) }
     var settleJob by remember { mutableStateOf<Job?>(null) }
-    val daySwipe = remember(scope) { DaySwipeState(scope) }
+    var settleGeneration by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var settleRequest by remember { mutableStateOf<MonthSettleRequest?>(null) }
+    val latestMonthChanged by rememberUpdatedState(onMonthChanged)
+    val currentMonthIdentity = MonthSettleRequest(uiState.selectedDate, uiState.dayIntent, pickerVisible, uiState.visibleMonth, 0)
+    val latestMonthIdentity by rememberUpdatedState(currentMonthIdentity)
+    val daySwipe = remember(scope) { DaySwipeState(scope, motion) }
     // Synchronize before layout: never draw the new day with the old +/-1 offset.
     daySwipe.synchronize(uiState.selectedDate, pickerVisible)
     val monthMoving = dragging || settling || swipe != 0f
     val moving = monthMoving || daySwipe.moving
     LaunchedEffect(moving) { if (moving) completionTransitions.entries.clear() }
+    fun finishMonthSettle(request: MonthSettleRequest) {
+        if (settleRequest !== request) return
+        settleRequest = null
+        val identity = latestMonthIdentity
+        if (identity.date != request.date || identity.dayIntent != request.dayIntent ||
+            identity.pickerVisible != request.pickerVisible || identity.month != request.month) {
+            swipe = 0f; settling = false
+            return
+        }
+        swipe = -request.delta.toFloat()
+        settling = false
+        if (request.delta != 0L) {
+            landingDate = DateWheelSelection(request.date, request.dayIntent)
+                .inMonth(request.month.plusMonths(request.delta)).date
+            latestMonthChanged(request.delta)
+        }
+    }
     fun settle(delta: Long) {
+        val ticket = ++settleGeneration
         settling = true
         settleJob?.cancel()
+        val canLand = runCatching { currentMonthIdentity.month.plusMonths(delta) }.isSuccess
+        val request = currentMonthIdentity.copy(delta = if (canLand) delta else 0L)
+        settleRequest = request
+        if (!latestMotion) {
+            finishMonthSettle(request)
+            return
+        }
         settleJob = scope.launch {
             try {
-                animate(swipe, -delta.toFloat(), animationSpec = tween(MomentMarkTokens.DaybookMonthSettleMs)) { value, _ -> swipe = value }
-                if (delta != 0L) {
-                    landingDate = DateWheelSelection(uiState.selectedDate, uiState.dayIntent)
-                        .inMonth(uiState.visibleMonth.plusMonths(delta)).date
-                    onMonthChanged(delta)
-                } else swipe = 0f
-            } finally { settling = false }
+                animate(swipe, -request.delta.toFloat(), animationSpec = tween(MomentMarkTokens.DaybookMonthSettleMs,
+                    easing = MomentMarkTokens.MotionStandardEasing)) { value, _ -> swipe = value }
+                if (ticket == settleGeneration) finishMonthSettle(request)
+            } finally { if (ticket == settleGeneration) settling = false }
         }
     }
     LaunchedEffect(uiState.selectedDate, uiState.dayIntent, pickerVisible) {
-        settleJob?.cancel(); swipe = 0f; dragging = false; settling = false
+        settleGeneration++; settleJob?.cancel(); settleRequest = null
+        swipe = 0f; dragging = false; settling = false
+    }
+    LaunchedEffect(motion) {
+        daySwipe.updateMotion(motion)
+        if (!motion) settleRequest?.let { request ->
+            settleGeneration++; settleJob?.cancel()
+            finishMonthSettle(request)
+        }
     }
     // Keep the handoff identity through the first successful result. Clearing it on
     // query completion would start a second date fade after the horizontal settle.
@@ -195,7 +246,8 @@ fun DaybookScreen(
             if (event == Lifecycle.Event.ON_STOP) {
                 completionTransitions.entries.clear()
                 daySwipe.cancel()
-                cancelled = true; settleJob?.cancel(); swipe = 0f; dragging = false; settling = false
+                cancelled = true; settleGeneration++; settleJob?.cancel(); settleRequest = null
+                swipe = 0f; dragging = false; settling = false
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -212,7 +264,14 @@ fun DaybookScreen(
                     swipe = (swipe + delta / swipeWidth).coerceIn(-1f, 1f)
                 }
             },
-            onDragCancel = { cancelled = true; dragging = false; settle(0) },
+            onDragCancel = {
+                // A rejected second touch or a vertical scroll must not cancel a pending landing.
+                if (dragging && !cancelled) {
+                    cancelled = true
+                    dragging = false
+                    settle(0)
+                }
+            },
             onDragEnd = {
                 if (dragging && !cancelled) {
                     dragging = false
@@ -241,7 +300,7 @@ fun DaybookScreen(
         }
         DaybookTitlePanel(
             month = uiState.visibleMonth,
-            swipe = swipe,
+            swipe = { swipe },
             onPreviousMonth = { onMonthChanged(-1) },
             onNextMonth = { onMonthChanged(1) },
             onChooseDate = {
@@ -261,8 +320,8 @@ fun DaybookScreen(
                 .padding(horizontal = MomentMarkTokens.DaybookScrollHorizontalPadding),
         ) {
             MonthSwipeLayout(
-                progress = swipe,
-                modifier = Modifier.fillMaxWidth().then(if (monthMoving) Modifier.clipToBounds() else Modifier).testTag("daybook-month-swipe")
+                progress = { swipe },
+                modifier = Modifier.fillMaxWidth().testTag("daybook-month-swipe")
                     .onSizeChanged { swipeWidth = (it.width + pageGapPx).toFloat().coerceAtLeast(1f) },
                 calendar = { delta ->
                     val selection = DateWheelSelection(uiState.selectedDate, uiState.dayIntent)
@@ -282,7 +341,7 @@ fun DaybookScreen(
                     val monthDate = DateWheelSelection(uiState.selectedDate, uiState.dayIntent)
                         .inMonth(runCatching { uiState.visibleMonth.plusMonths(delta.toLong()) }.getOrDefault(uiState.visibleMonth)).date
                     DaySwipeLayout(
-                        progress = if (delta == 0) daySwipe.progress else 0f,
+                        progress = { if (delta == 0) daySwipe.progress else 0f },
                         modifier = if (delta == 0) Modifier.testTag("daybook-day-swipe")
                             .daySwipeInput(daySwipe, uiState.selectedDate, monthMoving || pickerVisible, onDateSelected)
                         else Modifier,
@@ -405,7 +464,7 @@ fun DaybookScreen(
 @Composable
 private fun DaybookTitlePanel(
     month: YearMonth,
-    swipe: Float,
+    swipe: () -> Float,
     onPreviousMonth: () -> Unit,
     onNextMonth: () -> Unit,
     onChooseDate: () -> Unit,
@@ -428,11 +487,12 @@ private fun DaybookTitlePanel(
                 .clipToBounds().focusRequester(titleFocus).focusable()
                 .semantics { contentDescription = "${month.year}年${month.monthValue}月，选择日期"; role = Role.Button }
                 .pixelClickable(onClick = onChooseDate), contentAlignment = Alignment.Center) {
-                listOf(0, if (swipe < 0) 1 else -1).forEach { delta ->
+                // Keep both neighbours ready on direction reversal. Only their layers move.
+                for (delta in -1..1) {
                     val shown = runCatching { month.plusMonths(delta.toLong()) }.getOrDefault(month)
                     val label = shown.month.getDisplayName(TextStyle.FULL, Locale.CHINA)
                     Text(if (large) "$label\n${shown.year}" else "$label ${shown.year} ▾",
-                        modifier = Modifier.fillMaxWidth().graphicsLayer { translationX = (delta + swipe) * size.width }
+                        modifier = Modifier.fillMaxWidth().graphicsLayer { translationX = (delta + swipe()) * size.width }
                             .clearAndSetSemantics {},
                         color = MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.titleMedium.copy(fontSize = MomentMarkTokens.DaybookTitleLabelFontSize, fontWeight = FontWeight.ExtraBold), textAlign = TextAlign.Center)
@@ -564,6 +624,7 @@ private fun TaskPanel(
     onTaskCompletionRequested: ((Task, (Boolean) -> Unit) -> Unit)? = null,
 ) {
     // Only successful results replace the displayed date; pending/error keeps the snapshot.
+    val motion = LocalMotionPolicy.current == MotionPolicy.Full
     val snapshot = TaskSnapshot(uiState)
     val pageGapPx = with(LocalDensity.current) { MomentMarkTokens.DaybookMonthPageGap.roundToPx() }
     val pendingDate = uiState.selectedDate.takeIf { enabled && uiState.isLoading && uiState.loadError == null && !firstLoad }
@@ -584,8 +645,13 @@ private fun TaskPanel(
     // panel's hard shadow extends right/bottom beyond its measured body, as before.
     Box(Modifier.fillMaxWidth().testTag("daybook-task-panel").padding(top = MomentMarkTokens.DaybookTaskPanelMarginTop)) {
         key(handoffKey) {
-            AnimatedContent(
-                targetState = snapshot,
+            val visibility = remember { SeekableTransitionState(snapshot) }
+            val transition = rememberTransition(visibility, label = "daybookTaskPanels")
+            LaunchedEffect(snapshot, motion, animateDateChanges) {
+                if (motion && animateDateChanges) visibility.animateTo(snapshot)
+                else visibility.snapTo(snapshot)
+            }
+            transition.AnimatedContent(
                 contentKey = { it.date },
                 transitionSpec = {
                     val duration = if (animateDateChanges) MomentMarkTokens.MotionPageEnterMs else 0
@@ -593,17 +659,19 @@ private fun TaskPanel(
                     val to = targetState.date
                     if (from != null && to != null && from != to) {
                         val direction = if (to > from) 1 else -1
-                        (slideInHorizontally(tween(duration)) { width -> direction * (width + pageGapPx) } togetherWith
-                            slideOutHorizontally(tween(duration)) { width -> -direction * (width + pageGapPx) })
-                            .using(SizeTransform(clip = false) { _, _ -> tween(duration) })
+                        (slideInHorizontally(tween(duration, easing = MomentMarkTokens.MotionStandardEasing)) { width -> direction * (width + pageGapPx) } togetherWith
+                            slideOutHorizontally(tween(duration, easing = MomentMarkTokens.MotionStandardEasing)) { width -> -direction * (width + pageGapPx) })
+                            .using(SizeTransform(clip = false) { _, _ -> tween(duration, easing = MomentMarkTokens.MotionStandardEasing) })
                     } else {
-                        (fadeIn(tween(duration)) togetherWith fadeOut(tween(duration)))
-                            .using(SizeTransform(clip = false) { _, _ -> tween(duration) })
+                        (fadeIn(tween(duration, easing = MomentMarkTokens.MotionStandardEasing)) togetherWith
+                            fadeOut(tween(duration, easing = MomentMarkTokens.MotionStandardEasing)))
+                            .using(SizeTransform(clip = false) { _, _ -> tween(duration, easing = MomentMarkTokens.MotionStandardEasing) })
                     }
                 },
-                label = "daybookTaskPanels",
             ) { content ->
-                val state = content.state
+                // Same-date writes/loading are live data, not another page transition.
+                // Only an outgoing date keeps its frozen snapshot during the slide.
+                val state = if (content.date == snapshot.date) uiState else content.state
                 val date = content.date ?: state.selectedDate
                 val currentPage = content.date == snapshot.date && state.selectedDate == uiState.selectedDate
                 val interactive = enabled && currentPage && content.date == uiState.selectedDate &&
@@ -661,11 +729,17 @@ private fun TaskPanel(
                                             requestCompletion = onTaskCompletionRequested, completionBusy = uiState.completionBusy)
                                     }
                                 }
-                                if (currentPage && pendingRequest != null && slowRequest == pendingRequest) CircularProgressIndicator(
-                                    modifier = Modifier.align(Alignment.TopEnd).size(12.dp).testTag("daybook-slow-loading")
-                                        .clearAndSetSemantics { contentDescription = "$pendingDate 加载任务…" },
-                                    strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary,
-                                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = .2f))
+                                if (currentPage && pendingRequest != null && slowRequest == pendingRequest) {
+                                    val loadingModifier = Modifier.align(Alignment.TopEnd).testTag("daybook-slow-loading")
+                                        .clearAndSetSemantics { contentDescription = "$pendingDate 加载任务…" }
+                                    if (motion) CircularProgressIndicator(
+                                        modifier = loadingModifier.size(12.dp),
+                                        strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary,
+                                        trackColor = MaterialTheme.colorScheme.primary.copy(alpha = .2f))
+                                    else Text("…", modifier = loadingModifier.size(12.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary, maxLines = 1)
+                                }
                             }
                             state.loadError?.let { error ->
                                 Text("⚠ ${state.selectedDate} 加载失败：$error",

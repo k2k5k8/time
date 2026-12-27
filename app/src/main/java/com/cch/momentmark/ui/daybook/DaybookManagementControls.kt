@@ -32,7 +32,13 @@ internal fun DaybookManagementControls(
     val entryFocus = remember { FocusRequester() }
     val hostView = LocalView.current
     val ready = state.hasLoadedTasks && state.tasksDate == date && !state.isLoading && state.loadError == null
-    val completed = if (ready) projectDaybookTasks(state.tasks.filter { it.id !in completingIds }, clock, plans).completed else null
+    // The toolbar needs just the completed records. The dialog's task list applies the normal
+    // planned-time ordering when it opens, so a hidden dialog never sorts the entire day.
+    val completed = if (ready) remember(state.tasks, completingIds) {
+        state.tasks.filter { task ->
+            task.isCompleted && task.id !in completingIds && task.belongsToDaybookList()
+        }
+    } else null
     val countLabel = when {
         state.loadError != null -> "加载失败"
         completed != null -> completed.size.toString()

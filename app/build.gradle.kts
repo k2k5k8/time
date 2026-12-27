@@ -28,8 +28,8 @@ android {
         applicationId = "com.cch.momentmark.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -38,6 +38,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Development installs must never replace the daily-use package or its data.
+            applicationIdSuffix = ".debug"
+            resValue("string", "app_name", "刻间 Debug")
+        }
         release {
             // Keep the release artifact from packaging unused bytecode and
             // resources. Debug stays unshrunk for development tooling.
@@ -47,6 +52,23 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+        }
+        create("profile") {
+            initWith(getByName("release"))
+            // Isolated, optimized package for on-device profiling; no Debug fixtures.
+            applicationIdSuffix = ".debug.profile"
+            resValue("string", "app_name", "刻间 Debug Profile")
+            isDebuggable = false
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+        }
+        create("mainUpgrade") {
+            initWith(getByName("release"))
+            // Compatibility upgrade for the existing daily-use installation. Keep its identity.
+            applicationIdSuffix = ".profile"
+            isDebuggable = false
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
         }
     }
 

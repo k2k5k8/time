@@ -92,11 +92,11 @@ fun PixelButton(
         modifier = modifier
             .sizeIn(minWidth = touchTarget, minHeight = touchTarget)
             .pixelPressFeedback(pointerFeedback, acceptsInput)
-            .graphicsLayer {
+            .then(if (enabled) Modifier else Modifier.graphicsLayer {
                 // Alpha's default offscreen layer clips the exterior hard shadow.
                 compositingStrategy = CompositingStrategy.ModulateAlpha
-                alpha = if (enabled) 1f else MomentMarkTokens.AlphaDisabled
-            }
+                alpha = MomentMarkTokens.AlphaDisabled
+            })
             .semantics(mergeDescendants = true) {
                 // Text already supplies the default label; avoid a second spoken copy.
                 if (layout == PixelButtonLayout.Icon || icon == null || contentDescription != label) this.contentDescription = contentDescription

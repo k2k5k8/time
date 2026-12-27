@@ -20,7 +20,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -78,6 +78,7 @@ fun PixelTaskRow(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     completionEnabled: Boolean = enabled,
+    strikeProgressProvider: (() -> Float)? = null,
 ) {
     val title = presentation.title
     var titleLayout by remember(title) { mutableStateOf<TextLayoutResult?>(null) }
@@ -121,22 +122,17 @@ fun PixelTaskRow(
         modifier
             .fillMaxWidth()
             .heightIn(min = MomentMarkTokens.DaybookTaskRowHeight)
-            .drawBehind {
-                if (!presentation.showSeparator) return@drawBehind
+            .drawWithCache {
                 val stroke = MomentMarkTokens.DaybookTaskRowBorderWidth.toPx()
                 val y = size.height - stroke / 2f
-                drawLine(
-                    color = separatorColor,
-                    start = Offset(0f, y),
-                    end = Offset(size.width, y),
-                    strokeWidth = stroke,
-                    pathEffect = PathEffect.dashPathEffect(
-                        floatArrayOf(
-                            MomentMarkTokens.DaybookTaskRowDashOn.toPx(),
-                            MomentMarkTokens.DaybookTaskRowDashOff.toPx(),
-                        ),
-                    ),
-                )
+                val dash = if (presentation.showSeparator) PathEffect.dashPathEffect(floatArrayOf(
+                    MomentMarkTokens.DaybookTaskRowDashOn.toPx(),
+                    MomentMarkTokens.DaybookTaskRowDashOff.toPx(),
+                )) else null
+                onDrawBehind {
+                    if (dash != null) drawLine(separatorColor, Offset(0f, y), Offset(size.width, y),
+                        strokeWidth = stroke, pathEffect = dash)
+                }
             }
             .then(if (!completionEnabled) actions else Modifier),
         horizontalArrangement = Arrangement.spacedBy(MomentMarkTokens.SpaceUnit),
@@ -162,8 +158,10 @@ fun PixelTaskRow(
                     text = title,
                     modifier = Modifier.fillMaxWidth().testTag("task-title-strike").drawWithContent {
                         drawContent()
+                        // Read the running animation in draw, so only this title invalidates per frame.
+                        val progress = strikeProgressProvider?.invoke() ?: presentation.strikeProgress ?: return@drawWithContent
+                        if (progress <= 0f) return@drawWithContent
                         val layout = titleLayout ?: return@drawWithContent
-                        val progress = presentation.strikeProgress ?: return@drawWithContent
                         for (line in 0 until layout.lineCount) {
                             val left = layout.getLineLeft(line)
                             val right = layout.getLineRight(line)
@@ -178,7 +176,8 @@ fun PixelTaskRow(
                         platformStyle = MmNoFontPadding,
                     ),
                     color = titleColor,
-                    textDecoration = if (presentation.isCompleted && presentation.strikeProgress == null) TextDecoration.LineThrough else TextDecoration.None,
+                    textDecoration = if (presentation.isCompleted && presentation.strikeProgress == null &&
+                        strikeProgressProvider == null) TextDecoration.LineThrough else TextDecoration.None,
                 )
                 }
                 if (presentation.statusBelowTitle && presentation.statusLabel.isNotEmpty()) {

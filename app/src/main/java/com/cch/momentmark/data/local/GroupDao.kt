@@ -11,6 +11,9 @@ interface GroupDao {
     @Query("SELECT * FROM groups ORDER BY sortOrder ASC, name COLLATE NOCASE ASC")
     fun observeAll(): Flow<List<GroupEntity>>
 
+    @Query("SELECT * FROM groups ORDER BY sortOrder ASC, name COLLATE NOCASE ASC")
+    suspend fun getAll(): List<GroupEntity>
+
     @Query("SELECT * FROM groups WHERE id = :id LIMIT 1")
     suspend fun findById(id: String): GroupEntity?
 
@@ -31,4 +34,16 @@ interface GroupDao {
 
     @Query("DELETE FROM groups WHERE id = :id")
     suspend fun delete(id: String)
+
+    @Query("SELECT groupId FROM moments WHERE groupId IS NOT NULL UNION SELECT groupId FROM tasks WHERE groupId IS NOT NULL UNION SELECT groupId FROM task_repeat_rules WHERE groupId IS NOT NULL")
+    suspend fun referencedGroups(): List<String>
+
+    @Query("UPDATE moments SET groupId = :replacement WHERE groupId = :reference")
+    suspend fun replaceMomentGroup(reference: String, replacement: String?)
+
+    @Query("UPDATE tasks SET groupId = :replacement WHERE groupId = :reference")
+    suspend fun replaceTaskGroup(reference: String, replacement: String?)
+
+    @Query("UPDATE task_repeat_rules SET groupId = :replacement WHERE groupId = :reference")
+    suspend fun replaceRepeatGroup(reference: String, replacement: String?)
 }

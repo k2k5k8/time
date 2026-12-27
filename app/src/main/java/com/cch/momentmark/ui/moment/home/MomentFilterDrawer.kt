@@ -9,8 +9,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -18,6 +16,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemGestures
 import androidx.compose.foundation.rememberScrollState
@@ -36,26 +36,30 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import com.cch.momentmark.data.repository.Group
+import com.cch.momentmark.data.repository.GroupCatalog
+import com.cch.momentmark.ui.components.pixelClickable
 import com.cch.momentmark.ui.components.PixelPanel
 import com.cch.momentmark.ui.components.pixelGroupEmoji
-import com.cch.momentmark.ui.components.homeGroupIconKeyForName
 import com.cch.momentmark.ui.theme.LocalMmExtendedColors
 import com.cch.momentmark.ui.theme.MmNoFontPadding
 import com.cch.momentmark.ui.theme.MomentMarkTokens
 
 /**
  * 第⑧屏「分类抽屉 · 搜索」的展示数据（design.html 第 ⑧ 屏）。
- * 全部是只读派生投影：计数、分组与状态都不落库；搜索与筛选行为属 P1（PRD §7），
- * 当前只复刻视觉，不给 chips/分组行接任何筛选逻辑。
+ * 计数与可选分组由统一分组目录派生，选中分组只筛选首页展示，不修改记录。
  */
 data class MapFilterPartyRow(
     val id: String,
@@ -75,8 +79,7 @@ data class MapFilterDrawerState(
     val totalCount: Int,
     val partyRows: List<MapFilterPartyRow>,
     /**
-     * 仅视觉回归 fixture 使用：设计稿中被线路色描边选中的分组行（💞 生活 · danger）。
-     * 真实运行时无筛选状态，恒为 null。
+     * 当前选择的稳定分组 ID；null 表示全部分组。
      */
     val selectedPartyRowId: String? = null,
     /** 仅 fixture：设计稿首行（🎓 学业）使用墨色文字的稿面特殊态。 */
@@ -89,34 +92,16 @@ data class MapFilterDrawerFixture(
     val drawerState: MapFilterDrawerState,
 )
 
-/**
- * 真实模式的数据装配：Room 分组按 `sortOrder` 排列，计数来自首页 ViewModel 的
- * `filterCounts`（Moment.groupId 目前保存分组名，故按名称匹配）；仍被 Moment 引用
- * 但不在 Room `groups` 中的组名追加在末尾，保证抽屉不丢真实存在的线路。
- */
+/** 表单、抽屉和卡片共用稳定分组身份；旧名称、短 ID 与 UUID 计入同一行。 */
 fun buildMapFilterPartyRows(
     groups: List<Group>,
     counts: Map<String, Int>,
 ): List<MapFilterPartyRow> {
-    val rows = groups.sortedBy { it.sortOrder }.map { group ->
-        MapFilterPartyRow(
-            id = group.name,
-            name = group.name,
-            iconKey = group.iconKey,
-            count = counts[group.name] ?: 0,
-        )
-    }
-    val knownNames = groups.map { it.name }.toSet()
-    val extraNames = counts.keys
-        .filter { it.isNotBlank() && it !in knownNames }
-        .sorted()
-    return rows + extraNames.map { name ->
-        MapFilterPartyRow(
-            id = name,
-            name = name,
-            iconKey = homeGroupIconKeyForName(name),
-            count = counts[name] ?: 0,
-        )
+    val catalog = GroupCatalog.availableGroups(groups, counts.keys.toList())
+    val totals = counts.entries.groupBy { GroupCatalog.resolve(it.key, catalog)?.id }
+        .mapValues { (_, entries) -> entries.sumOf { it.value } }
+    return catalog.map { group ->
+        MapFilterPartyRow(group.id, group.name, group.iconKey, totals[group.id] ?: 0)
     }
 }
 
@@ -216,7 +201,7 @@ private fun MapFilterEscBadge(onClose: () -> Unit) {
 
 /**
  * 抽屉背后 35% 透明度的时刻列表（design.html `opacity:.35` 的 `.px` 行）。
- * 真实模式投影首页 Moment；fixture 模式注入设计稿冻结行。
+ * 仅供设计稿冻结帧，正式抽屉下方保留原卡片。
  */
 @Composable
 fun MapFilterBackdropList(
@@ -301,15 +286,16 @@ fun MapFilterScrim(
 
 /**
  * 左侧抽屉面板（`.px4`，left 10 / top 6 / bottom 6 / width 222）：
- * 标题 → 状态段（全部/倒数中/正数中，选中=墨底金字）→ 分组线路行 → 底部「管理分组」。
- * 状态与分组行是纯展示（筛选属 P1）；「⚙ 管理分组 →」进入系统设置的队伍编成。
+ * 标题 → 全部 → 可滚动分组线路 → 底部管理入口。
+ * 分组行选择对应线路，「全部」清除分组筛选；管理入口进入系统设置。
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MapFilterDrawerPanel(
     state: MapFilterDrawerState,
     onManageGroups: () -> Unit,
     modifier: Modifier = Modifier,
+    onGroupSelected: (String) -> Unit = {},
+    onClearGroupFilter: () -> Unit = {},
 ) {
     PixelPanel(
         modifier = modifier,
@@ -321,11 +307,11 @@ fun MapFilterDrawerPanel(
             Modifier
                 .fillMaxSize()
                 .padding(MomentMarkTokens.MapFilterDrawerPadding)
-                .semantics { contentDescription = "地图筛选" },
+                .semantics { contentDescription = "地图筛选"; paneTitle = "分组筛选" },
             verticalArrangement = Arrangement.spacedBy(MomentMarkTokens.MapFilterDrawerGap),
         ) {
             Text(
-                text = "▸ 地图筛选 FILTER",
+                text = "▸ 分组筛选 FILTER",
                 style = TextStyle(
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.ExtraBold,
@@ -336,18 +322,13 @@ fun MapFilterDrawerPanel(
                 ),
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            Column {
-                MapFilterSectionLabel(text = "状态 STATUS")
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(MomentMarkTokens.MapFilterChipRowGap),
-                    verticalArrangement = Arrangement.spacedBy(MomentMarkTokens.MapFilterChipRowGap),
-                ) {
-                    MapFilterStatusChip(text = "全部 ×${state.totalCount}", selected = true)
-                    MapFilterStatusChip(text = "倒数中", selected = false)
-                    MapFilterStatusChip(text = "正数中", selected = false)
-                }
-            }
-            Column {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                MapFilterStatusChip(
+                    text = "全部 ×${state.totalCount}",
+                    selected = state.selectedPartyRowId == null,
+                    onClick = onClearGroupFilter,
+                )
+                Spacer(Modifier.height(MomentMarkTokens.MapFilterPartyRowGap))
                 MapFilterSectionLabel(text = "分组 PARTY LINES")
                 Column(
                     verticalArrangement = Arrangement.spacedBy(MomentMarkTokens.MapFilterPartyRowGap),
@@ -357,11 +338,11 @@ fun MapFilterDrawerPanel(
                             row = row,
                             selected = state.selectedPartyRowId == row.id,
                             prominent = state.prominentPartyRowId == row.id,
+                            onClick = { onGroupSelected(row.id) },
                         )
                     }
                 }
             }
-            Spacer(Modifier.weight(1f))
             MapFilterManageButton(onClick = onManageGroups)
         }
     }
@@ -384,51 +365,41 @@ private fun MapFilterSectionLabel(text: String) {
     )
 }
 
-/**
- * 状态 chip：mono 9px/800、2.5dp 描边、4px 8px 内留白，无硬影（设计稿 span 无 box-shadow）。
- * 选中 = 墨底金字（与底部导航选中项同语义）；纯展示，不接筛选（P1）。
- */
+/** 全部与分组行共享选择语义，常驻数量为未筛选的时刻总数。 */
 @Composable
-private fun MapFilterStatusChip(text: String, selected: Boolean) {
+private fun MapFilterStatusChip(text: String, selected: Boolean, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    Text(
-        text = text,
-        style = TextStyle(
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = MomentMarkTokens.MapFilterChipFontSize,
-            lineHeight = MomentMarkTokens.MapFilterChipLineHeight,
-            platformStyle = MmNoFontPadding,
-        ),
-        color = if (selected) scheme.tertiary else scheme.onSurfaceVariant,
+    Box(
         modifier = Modifier
-            .then(
-                if (selected) {
-                    Modifier.background(scheme.inverseSurface)
-                } else {
-                    Modifier
-                },
-            )
-            .border(
-                width = MomentMarkTokens.MapFilterChipBorderWidth,
-                color = scheme.outline,
-            )
-            .padding(
-                vertical = MomentMarkTokens.MapFilterChipPaddingVertical,
-                horizontal = MomentMarkTokens.MapFilterChipPaddingHorizontal,
-            ),
-    )
+            .fillMaxWidth().heightIn(min = homeTouchTarget())
+            .then(if (selected) Modifier.background(scheme.inverseSurface) else Modifier)
+            .border(width = MomentMarkTokens.MapFilterChipBorderWidth, color = scheme.outline)
+            .pixelClickable(role = Role.RadioButton, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "显示全部分组"
+                this.selected = selected
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (selected) scheme.inverseOnSurface else scheme.onSurface,
+            modifier = Modifier.padding(vertical = MomentMarkTokens.MapFilterChipPaddingVertical),
+        )
+    }
 }
 
 /**
  * 分组线路行：emoji + 名称 + ×N 计数，2.5dp 描边，SpaceBetween 布局。
- * 真实模式恒为未选中（无筛选状态）；fixture 用 selected/prominent 还原设计稿稿面。
+ * 用稳定 ID 标记选中状态，名称和图标都来自相同分组目录。
  */
 @Composable
 private fun MapFilterPartyLineRow(
     row: MapFilterPartyRow,
     selected: Boolean,
     prominent: Boolean,
+    onClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val rowStyle = TextStyle(
@@ -441,6 +412,12 @@ private fun MapFilterPartyLineRow(
     Row(
         Modifier
             .fillMaxWidth()
+            .heightIn(min = homeTouchTarget())
+            .pixelClickable(role = Role.RadioButton, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "分组 ${row.name}，${row.count} 个时刻"
+                this.selected = selected
+            }
             .border(
                 width = MomentMarkTokens.MapFilterPartyRowBorderWidth,
                 color = if (selected) scheme.error else scheme.outline,
@@ -450,9 +427,13 @@ private fun MapFilterPartyLineRow(
                 horizontal = MomentMarkTokens.MapFilterPartyRowPaddingHorizontal,
             ),
         horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = "${pixelGroupEmoji(row.iconKey)} ${row.name}",
+            modifier = Modifier.weight(1f).padding(end = MomentMarkTokens.SpaceUnit),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             style = rowStyle,
             color = when {
                 selected -> scheme.error
@@ -484,6 +465,7 @@ private fun MapFilterManageButton(onClick: () -> Unit) {
             .semantics { contentDescription = "管理分组" },
         pressInteractionSource = interactionSource,
     ) {
+        Box(Modifier.fillMaxWidth().heightIn(min = homeTouchTarget()), contentAlignment = Alignment.Center) {
         Text(
             text = "⚙ 管理分组 →",
             style = TextStyle(
@@ -499,6 +481,7 @@ private fun MapFilterManageButton(onClick: () -> Unit) {
                 .fillMaxWidth()
                 .padding(vertical = MomentMarkTokens.MapFilterManageButtonPaddingVertical),
         )
+        }
     }
 }
 

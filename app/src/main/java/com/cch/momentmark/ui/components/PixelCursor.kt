@@ -2,10 +2,9 @@ package com.cch.momentmark.ui.components
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -16,6 +15,8 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.cch.momentmark.ui.theme.MomentMarkTokens
+import com.cch.momentmark.ui.theme.LocalMotionPolicy
+import com.cch.momentmark.ui.theme.MotionPolicy
 import kotlinx.coroutines.delay
 
 /**
@@ -33,23 +34,24 @@ import kotlinx.coroutines.delay
  * （HTML 里只有聚焦的输入框才带 `.cur`）。
  */
 @Composable
-fun rememberPixelCursorVisible(focused: Boolean): Boolean {
-    var visible by remember { mutableStateOf(true) }
-    LaunchedEffect(focused) {
-        if (!focused) {
-            visible = false
-            return@LaunchedEffect
-        }
-        val half = MomentMarkTokens.CursorBlinkPeriodMs.toLong() / 2
-        while (true) {
-            visible = true
-            delay(half)
-            visible = false
-            delay(half)
+internal fun rememberPixelCursorPhase(focused: Boolean, caret: Int = 0): State<Boolean> {
+    val motion = LocalMotionPolicy.current == MotionPolicy.Full
+    // A fresh caret starts illuminated, including a tap while the old caret was between blinks.
+    val phase = remember(focused, motion, caret) { mutableStateOf(focused) }
+    if (focused && motion) {
+        LaunchedEffect(phase) {
+            val half = MomentMarkTokens.CursorBlinkPeriodMs.toLong() / 2
+            while (true) {
+                delay(half)
+                phase.value = !phase.value
+            }
         }
     }
-    return visible
+    return phase
 }
+
+@Composable
+fun rememberPixelCursorVisible(focused: Boolean): Boolean = rememberPixelCursorPhase(focused).value
 
 /**
  * 在 [BasicTextField] 的**父容器**上绘制方块光标。
@@ -63,7 +65,7 @@ fun rememberPixelCursorVisible(focused: Boolean): Boolean {
 fun Modifier.pixelBlockCursor(
     layoutResult: TextLayoutResult?,
     selectionEnd: Int,
-    visible: Boolean,
+    visible: State<Boolean>,
     color: Color,
     offsetX: Dp = 0.dp,
     offsetY: Dp = 0.dp,
@@ -75,7 +77,7 @@ fun Modifier.pixelBlockCursor(
     val offsetYPx = with(density) { offsetY.toPx() }
     return this.drawWithContent {
         drawContent()
-        if (!visible) return@drawWithContent
+        if (!visible.value) return@drawWithContent
         val result = layoutResult ?: return@drawWithContent
         // 输入回调与文本布局会在相邻帧更新；以当前布局长度钳制偏移，
         // 避免新 selection 对旧 layout 取 cursorRect 越界。

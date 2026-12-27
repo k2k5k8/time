@@ -21,7 +21,7 @@ import com.cch.momentmark.ui.theme.MomentMarkTokens
  * iconKey → 内联 emoji 的统一映射（分组 chip、地图筛选抽屉行等文字流内使用；
  * 卡片右上角固定图标槽仍走 [PixelIconSlot] 的盒子版本）。
  */
-fun pixelGroupEmoji(iconKey: String?): String = when (iconKey) {
+fun pixelGroupEmoji(iconKey: String?): String = when (val key = iconKey?.trim()) {
     "travel" -> "✈️"
     "work" -> "💼"
     "heart" -> "💞"
@@ -30,19 +30,8 @@ fun pixelGroupEmoji(iconKey: String?): String = when (iconKey) {
     "health" -> "🍎"
     "memory" -> "🎁"
     "inspire" -> "💡"
-    else -> "✨"
-}
-
-/**
- * 分组名 → iconKey：与首页小卡 `groupIconKey()` 同一名称映射，供抽屉行
- * 解析「未被 Room 分组管理覆盖、但被 Moment 引用」的组名。
- */
-fun homeGroupIconKeyForName(groupId: String?): String = when (groupId) {
-    "旅行" -> "travel"
-    "工作" -> "work"
-    "生活", "家庭" -> "heart"
-    "学业" -> "study"
-    else -> "default"
+    null, "", "default" -> "✨"
+    else -> if (key.codePoints().anyMatch { it >= 0x2000 }) key else "✨"
 }
 
 /**
@@ -61,13 +50,7 @@ fun PixelIconSlot(
     boxSize: Dp = MomentMarkTokens.CompactIconSize,
     iconFontSize: TextUnit = 17.sp,
 ) {
-    val icon = when (iconKey) {
-        "travel" -> "✈️"
-        "work" -> "💼"
-        "heart" -> "💞"
-        "study" -> "🎓"
-        else -> "✨"
-    }
+    val icon = pixelGroupEmoji(iconKey)
     val base = if (showBackground) Modifier.background(MaterialTheme.colorScheme.surfaceVariant) else Modifier
     Box(
         modifier.size(boxSize).then(base)

@@ -69,16 +69,17 @@ fun PixelPanel(
     }
     val resolvedShadowColor = if (variant == PixelPanelVariant.Flat) Color.Transparent else shadowColor
     val pointerFeedback = if (pressInteractionSource != null) rememberPixelPressFeedback(pressEnabled) else null
-    val pressed = pressEnabled && (pressInteractionSource?.collectIsPressedAsState()?.value == true || pointerFeedback?.pressed == true)
-    val depressed = sunken == true || pressed
-    val pressShift = if (depressed && resolvedShadowColor != Color.Transparent) resolvedShadowOffset else Dp.Hairline
-    val visibleShadowOffset = if (depressed) Dp.Hairline else resolvedShadowOffset
+    // Read transient press state in the drawing phases. Moving a card should never compose
+    // or measure its text, progress bars and metadata again.
+    val interactionPressed = pressInteractionSource?.collectIsPressedAsState()
+    fun depressed() = sunken == true || (pressEnabled &&
+        (pointerFeedback?.pressed == true || interactionPressed?.value == true))
     Box(
         modifier
             .then(if (pointerFeedback != null) Modifier.pixelPressFeedback(pointerFeedback, pressEnabled) else Modifier)
             .drawBehind {
-                if (visibleShadowOffset > Dp.Hairline && resolvedShadowColor != Color.Transparent) {
-                    val offsetPx = visibleShadowOffset.toPx()
+                if (resolvedShadowOffset > Dp.Hairline && resolvedShadowColor != Color.Transparent && !depressed()) {
+                    val offsetPx = resolvedShadowOffset.toPx()
                     // HTML box-shadow 是整块面板平移 (N,N) 后的形状；面板之外露出
                     // 右侧竖带（含右下角）+ 底部横带。右带必须延伸到 height+offset，
                     // 否则右下角 offset×offset 的区域两条带都不覆盖，出现缺角。
@@ -101,8 +102,9 @@ fun PixelPanel(
         Box(
             Modifier
                 .then(if (pressInteractionSource != null || sunken != null) Modifier.graphicsLayer {
-                    translationX = pressShift.toPx()
-                    translationY = pressShift.toPx()
+                    val shift = if (resolvedShadowColor != Color.Transparent && depressed()) resolvedShadowOffset.toPx() else 0f
+                    translationX = shift
+                    translationY = shift
                 } else Modifier)
                 .then(when {
                     fillContent -> Modifier.fillMaxSize()

@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,7 +40,12 @@ import com.cch.momentmark.ui.components.PageTitlePanel
 import com.cch.momentmark.ui.components.PixelBottomNav
 import com.cch.momentmark.ui.components.PixelDashedDivider
 import com.cch.momentmark.ui.components.PixelPanel
+import com.cch.momentmark.ui.components.PixelButton
+import com.cch.momentmark.ui.components.PixelButtonVariant
+import com.cch.momentmark.ui.components.GroupEditorDialog
+import com.cch.momentmark.ui.components.pixelGroupEmoji
 import com.cch.momentmark.ui.components.pixelClickable
+import com.cch.momentmark.data.repository.GroupCatalog
 import com.cch.momentmark.ui.recyclebin.RecycleBinUiState
 import com.cch.momentmark.ui.theme.LocalMmExtendedColors
 import com.cch.momentmark.ui.theme.MmGoldDark
@@ -55,6 +62,7 @@ import com.cch.momentmark.ui.theme.ThemeMode
  * 已有逻辑的项（封印之地计数与入口、显示模式 ThemeMode）接入真实回调。
  */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun SystemSettingsScreen(
     recycleBinState: RecycleBinUiState,
     onBack: () -> Unit,
@@ -66,7 +74,21 @@ fun SystemSettingsScreen(
     themeMode: ThemeMode? = null,
     onThemeModeChanged: (ThemeMode) -> Unit = {},
     versionName: String = "v0.1.0",
+    groupState: GroupUiState = GroupUiState(),
+    onNewGroup: () -> Unit = {},
+    onGroupNameChanged: (String) -> Unit = {},
+    onGroupIconChanged: (String) -> Unit = {},
+    onGroupConfirm: () -> Unit = {},
+    onGroupDismiss: () -> Unit = {},
 ) {
+    if (groupState.editorOpen) {
+        GroupEditorDialog(
+            name = groupState.draftName, iconKey = groupState.draftIconKey,
+            isSaving = groupState.isSaving, errorMessage = groupState.editorError,
+            onNameChanged = onGroupNameChanged, onIconChanged = onGroupIconChanged,
+            onConfirm = onGroupConfirm, onDismiss = onGroupDismiss,
+        )
+    }
     Column(
         modifier
             .fillMaxSize()
@@ -112,6 +134,25 @@ fun SystemSettingsScreen(
                     themeMode = themeMode ?: ThemeMode.SYSTEM,
                     onThemeModeChanged = onThemeModeChanged,
                 )
+                PixelPanel(Modifier.fillMaxWidth()) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(MomentMarkTokens.SpaceInner),
+                        verticalArrangement = Arrangement.spacedBy(MomentMarkTokens.SpaceCard),
+                    ) {
+                        Text("分组线路", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                        FlowRow(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(MomentMarkTokens.SpaceCard),
+                            verticalArrangement = Arrangement.spacedBy(MomentMarkTokens.SpaceCompact),
+                        ) {
+                            GroupCatalog.availableGroups(groupState.groups).forEach { group ->
+                                Text("${pixelGroupEmoji(group.iconKey)} ${group.name}",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        PixelButton("＋ 新建分组", onNewGroup, variant = PixelButtonVariant.Ghost)
+                    }
+                }
                 SettingsListPanel(
                     recycleBinCount = recycleBinState.items.size,
                     onOpenRecycleBin = onOpenRecycleBin,

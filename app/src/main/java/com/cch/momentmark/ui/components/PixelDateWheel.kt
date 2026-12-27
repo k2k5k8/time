@@ -1,11 +1,5 @@
 package com.cch.momentmark.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,10 +31,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 import com.cch.momentmark.ui.theme.LocalMmExtendedColors
+import com.cch.momentmark.ui.theme.LocalMotionPolicy
+import com.cch.momentmark.ui.theme.MotionPolicy
 import com.cch.momentmark.ui.theme.MomentMarkTokens
 import java.time.LocalDate
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -68,44 +62,25 @@ fun PixelDateWheel(
     onDismiss: () -> Unit,
     onClosed: () -> Unit = {},
 ) {
-    val transition = remember { MutableTransitionState(false) }
     var stopping by remember { mutableStateOf(false) }
-    var wasOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(visible) { if (visible) { wasOpen = true; stopping = false }; transition.targetState = visible }
+    LaunchedEffect(visible) { if (visible) stopping = false }
     val liveVisible by rememberUpdatedState(visible)
     fun dismiss() { if (liveVisible && !stopping) { stopping = true; onDismiss() } }
     fun confirm() { if (liveVisible && !stopping) { stopping = true; onConfirm() } }
-    val closed by rememberUpdatedState(onClosed)
-    LaunchedEffect(transition.isIdle, transition.currentState) {
-        if (transition.isIdle && !transition.currentState && wasOpen) { wasOpen = false; closed() }
-    }
-    if (!transition.currentState && !transition.targetState) return
-    // Dialog creates another window; retain the caller's PixelCanvas density explicitly.
     val canvasDensity = LocalDensity.current
     val scale = canvasDensity.fontScale
     val rows = if (scale >= 1.5f) 3 else 5
     val rowHeight = if (scale >= 1.5f) MomentMarkTokens.DateWheelLargeRowHeight else MomentMarkTokens.DateWheelRowHeight
     val busy = remember { mutableStateMapOf<String, Boolean>() }
-    val alpha by animateFloatAsState(if (visible) .5f else 0f, tween(MomentMarkTokens.MotionPageEnterMs), label = "date-wheel-scrim")
-    Dialog(
-        onDismissRequest = { dismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false),
-    ) {
+    PixelMotionDialog(
+        onDismissRequest = ::dismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        visible = visible, motion = PixelDialogMotion.Sheet, dismissLabel = copy.cancel, onClosed = onClosed,
+    ) { visual ->
         CompositionLocalProvider(LocalDensity provides canvasDensity) {
-        val dialogWindow = (LocalView.current.parent as DialogWindowProvider).window
-        SideEffect { dialogWindow.setDimAmount(0f); dialogWindow.setWindowAnimations(0) }
-        val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.outline.copy(alpha = alpha))
-                .semantics { contentDescription = copy.cancel }
-                .clickable(interactionSource = null, indication = null) { dismiss() })
-            AnimatedVisibility(
-                visibleState = transition,
-                enter = slideInVertically(tween(MomentMarkTokens.DateWheelMotionMs)) { it },
-                exit = slideOutVertically(tween(MomentMarkTokens.DateWheelMotionMs)) { it },
-                modifier = Modifier.align(Alignment.BottomCenter),
-            ) {
-                PixelPanel(Modifier.fillMaxWidth().padding(horizontal = MomentMarkTokens.DateWheelSheetMargin)
+            val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                PixelPanel(Modifier.align(Alignment.BottomCenter).then(visual).fillMaxWidth().padding(horizontal = MomentMarkTokens.DateWheelSheetMargin)
                     .heightIn(max = (maxHeight - topInset - MomentMarkTokens.SpaceInner).coerceAtLeast(0.dp))
                     .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
                     .semantics { paneTitle = copy.title }) {
@@ -154,7 +129,6 @@ fun PixelDateWheel(
                 }
             }
         }
-        }
     }
 }
 
@@ -196,25 +170,44 @@ internal fun WheelColumn(
     valueLabel: (Int) -> String = { if (isYear) it.toString() else "%02d".format(it) },
     semanticValue: (Int) -> String = { it.toString() },
 ) {
+    val interactive = enabled && LocalPixelDialogInteractive.current
+    val latestInteractive by rememberUpdatedState(interactive)
     val count = range.last - range.first + 1
     val padding = rows / 2
     val state = rememberLazyListState(value - range.first)
     val selected by rememberUpdatedState(onSelected)
     val reportBusy by rememberUpdatedState(onBusy)
     var syncing by remember { mutableStateOf(false) }
+    var animatingTarget by remember { mutableStateOf(false) }
     var firstSync by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
     val focus = remember { FocusRequester() }
     if (isYear) LaunchedEffect(Unit) { focus.requestFocus() }
     val rowPixels = with(LocalDensity.current) { rowHeight.toPx() }
-    LaunchedEffect(enabled) { if (!enabled) { state.stopScroll(); reportBusy(false) } }
-    LaunchedEffect(value, range, rows, rowHeight) {
+    LaunchedEffect(interactive) { if (!interactive) { state.stopScroll(); reportBusy(false) } }
+    val motion = LocalMotionPolicy.current == MotionPolicy.Full
+    val latestMotion by rememberUpdatedState(motion)
+    // A policy update must not restart target synchronization while a user is
+    // dragging or flinging: value is still the last settled candidate then.
+    LaunchedEffect(value, range, rows, rowHeight, interactive) {
+        if (!interactive) return@LaunchedEffect
         syncing = true
         reportBusy(true)
         try {
-            if (firstSync) state.scrollToItem(value - range.first) else state.animateScrollToItem(value - range.first)
+            animatingTarget = !firstSync && latestMotion
+            if (animatingTarget) state.animateScrollToItem(value - range.first) else state.scrollToItem(value - range.first)
             firstSync = false
-        } finally { syncing = false; reportBusy(false) }
+        } finally { animatingTarget = false; syncing = false; reportBusy(state.isScrollInProgress) }
+    }
+    LaunchedEffect(motion) {
+        if (!motion && interactive && animatingTarget) {
+            // This default-priority mutation interrupts only our program-driven
+            // animation, never first-layout/plain snaps. A held UserInput drag
+            // keeps priority over it.
+            state.scrollToItem(value - range.first)
+            firstSync = false
+            reportBusy(state.isScrollInProgress || syncing)
+        }
     }
     LaunchedEffect(state, range, rowPixels) {
         var userScroll = false
@@ -224,15 +217,15 @@ internal fun WheelColumn(
             if (!scrolling && !programmatic && userScroll) {
                 userScroll = false
                 val index = (state.firstVisibleItemIndex + (state.firstVisibleItemScrollOffset / rowPixels).roundToInt()).coerceIn(0, count - 1)
-                selected(range.first + index)
+                if (latestInteractive) selected(range.first + index)
             }
         }
     }
     DisposableEffect(Unit) { onDispose { reportBusy(false) } }
-    fun pick(target: Int): Boolean { if (!enabled) return false; selected(target.coerceIn(range)); return true }
+    fun pick(target: Int): Boolean { if (!interactive) return false; selected(target.coerceIn(range)); return true }
     LazyColumn(
         state = state,
-        userScrollEnabled = enabled,
+        userScrollEnabled = interactive,
         flingBehavior = rememberSnapFlingBehavior(state, snapPosition = SnapPosition.Start),
         modifier = modifier.height(rowHeight * rows).focusRequester(focus).onPreviewKeyEvent { event ->
             if (event.type != KeyEventType.KeyDown) false else when (event.key) {
@@ -255,7 +248,7 @@ internal fun WheelColumn(
         items(count + padding * 2) { index ->
             val actual = range.first + index - padding
             Box(Modifier.fillMaxWidth().height(rowHeight)
-                .then(if (actual in range) Modifier.pixelClickable(enabled = enabled) { pick(actual) } else Modifier)
+                .then(if (actual in range) Modifier.pixelClickable(enabled = interactive) { pick(actual) } else Modifier)
                 .clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
                 if (actual in range) Text(valueLabel(actual),
                     style = MaterialTheme.typography.labelLarge.copy(fontFamily = MaterialTheme.typography.labelMedium.fontFamily, letterSpacing = MomentMarkTokens.MonoLetterSpacingNone, fontSize = if (actual == value) MomentMarkTokens.DateWheelValueSize else MomentMarkTokens.DateWheelNeighborSize, lineHeight = if (actual == value) 28.sp else 24.5.sp, fontWeight = if (actual == value) FontWeight.ExtraBold else FontWeight.Bold),

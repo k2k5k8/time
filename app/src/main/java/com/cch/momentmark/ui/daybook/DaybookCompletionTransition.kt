@@ -6,6 +6,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.runtime.*
 import com.cch.momentmark.domain.model.Task
 import com.cch.momentmark.ui.theme.MomentMarkTokens
+import com.cch.momentmark.ui.theme.LocalMotionPolicy
+import com.cch.momentmark.ui.theme.MotionPolicy
 import java.time.LocalDate
 
 internal data class CompletionKey(val date: LocalDate, val id: String)
@@ -30,13 +32,15 @@ internal class DaybookCompletionTransitions {
 
 @Composable
 internal fun DaybookCompletionEffects(transitions: DaybookCompletionTransitions, tasks: List<Task>) {
+    val motion = LocalMotionPolicy.current == MotionPolicy.Full
     transitions.entries.toList().forEach { (id, entry) -> key(id, entry) {
         val record = tasks.firstOrNull { it.id == id.id && it.dueLocalDate == id.date }
         val observed = record?.isCompleted == true && record.deletedAt == null
-        LaunchedEffect(observed, entry.writeSucceeded, record == null, record?.deletedAt, record?.movedTo) {
+        LaunchedEffect(observed, entry.writeSucceeded, record == null, record?.deletedAt, record?.movedTo, motion) {
             if (record == null || record.deletedAt != null || record.movedTo != null) transitions.finish(id, entry)
             else if (observed && entry.writeSucceeded) {
-                entry.strike.animateTo(1f, tween(MomentMarkTokens.DaybookCompletionStrikeMs, easing = LinearEasing))
+                if (motion) entry.strike.animateTo(1f, tween(MomentMarkTokens.DaybookCompletionStrikeMs, easing = LinearEasing))
+                else entry.strike.snapTo(1f)
                 transitions.finish(id, entry)
             }
         }

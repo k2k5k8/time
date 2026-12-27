@@ -6,6 +6,9 @@ import androidx.lifecycle.viewModelScope
 import android.content.Context
 import android.os.SystemClock
 import com.cch.momentmark.data.AppContainer
+import com.cch.momentmark.data.repository.Group
+import com.cch.momentmark.data.repository.GroupCatalog
+import com.cch.momentmark.data.repository.GroupRepositoryPort
 import com.cch.momentmark.data.repository.MomentRepositoryPort
 import com.cch.momentmark.data.repository.TaskRepositoryPort
 import com.cch.momentmark.data.settings.MomentMarkSettingsStorePort
@@ -31,10 +34,12 @@ data class MomentHomeUiState(
     val errorMessage: String? = null,
     /** 第⑧屏分类抽屉是否展开（首页局部 UI 状态，非路由）。 */
     val drawerOpen: Boolean = false,
-    /** 抽屉「分组 PARTY LINES」的活动 Moment 计数，按分组名聚合（Moment.groupId 存名称）。 */
+    /** 统一按稳定分组 ID 聚合；旧名称与短 ID 通过 GroupCatalog 解析。 */
     val filterCounts: Map<String, Int> = emptyMap(),
     /** 抽屉状态段「全部 ×N」的活动 Moment 总数。 */
     val filterTotal: Int = 0,
+    val groups: List<Group> = emptyList(),
+    val selectedGroupId: String? = null,
 ) {
     val isEmpty: Boolean
         get() = !isLoading && projection.pinned.isEmpty() &&
@@ -53,6 +58,7 @@ class MomentHomeViewModel(
     private val settingsStore: MomentMarkSettingsStorePort = NeverSeededSettingsStore,
     private val onClearedCallback: (() -> Unit)? = null,
     private val uptimeMillis: () -> Long = SystemClock::uptimeMillis,
+    private val groupRepository: GroupRepositoryPort = EmptyHomeGroupRepository,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(MomentHomeUiState())
@@ -60,6 +66,8 @@ class MomentHomeViewModel(
 
     /** [openDrawer] 的时刻（uptimeMillis），0 = 本会话尚未呼出过抽屉。 */
     private var drawerOpenRequestedAtMillis = 0L
+    private var activeMoments: List<Moment> = emptyList()
+    private var activeTasks: List<Task> = emptyList()
 
     init {
         viewModelScope.launch {
@@ -76,14 +84,25 @@ class MomentHomeViewModel(
                 combine(
                     repository.observeActive(),
                     taskRepository.observeActive(),
-                ) { moments, tasks -> moments to tasks }.collect { (moments, tasks) ->
-                    _uiState.value = MomentHomeUiState(
-                        isLoading = false,
-                        projection = project(moments, tasks),
-                        filterCounts = moments.groupingBy { it.groupId.orEmpty() }.eachCount(),
-                        filterTotal = moments.size,
-                    )
-                }
+                    groupRepository.observeAll(),
+                ) { moments, tasks, groups -> Triple(moments, tasks, groups) }
+                    .collect { (moments, tasks, storedGroups) ->
+                        activeMoments = moments
+                        activeTasks = tasks
+                        val groups = GroupCatalog.availableGroups(storedGroups, moments.map { it.groupId })
+                        _uiState.update { state ->
+                            val selected = GroupCatalog.resolve(state.selectedGroupId, groups)?.id
+                                ?.takeIf { id -> groups.any { it.id == id } }
+                            state.copy(
+                                isLoading = false,
+                                projection = projectFiltered(moments, tasks, groups, selected),
+                                filterCounts = moments.groupingBy { GroupCatalog.resolve(it.groupId, groups)?.id.orEmpty() }.eachCount(),
+                                filterTotal = moments.size,
+                                groups = groups,
+                                selectedGroupId = selected,
+                            )
+                        }
+                    }
             } catch (throwable: Throwable) {
                 if (throwable is CancellationException) throw throwable
                 _uiState.update {
@@ -104,6 +123,39 @@ class MomentHomeViewModel(
             zoneId = clock.zone,
             tasks = tasks,
         )
+
+    private fun projectFiltered(
+        moments: List<Moment>,
+        tasks: List<Task>,
+        groups: List<Group>,
+        selectedGroupId: String?,
+    ): HomeMomentProjection = project(
+        moments = if (selectedGroupId == null) moments else moments.filter {
+            GroupCatalog.resolve(it.groupId, groups)?.id == selectedGroupId
+        },
+        tasks = if (selectedGroupId == null) tasks else tasks.filter {
+            GroupCatalog.resolve(it.groupId, groups)?.id == selectedGroupId
+        },
+    )
+
+    fun selectGroup(id: String) {
+        drawerOpenRequestedAtMillis = 0L
+        _uiState.update { state ->
+            val group = GroupCatalog.resolve(id, state.groups) ?: return@update state
+            state.copy(
+                selectedGroupId = group.id,
+                drawerOpen = false,
+                projection = projectFiltered(activeMoments, activeTasks, state.groups, group.id),
+            )
+        }
+    }
+
+    fun clearGroupFilter() {
+        drawerOpenRequestedAtMillis = 0L
+        _uiState.update { state ->
+            state.copy(selectedGroupId = null, drawerOpen = false, projection = project(activeMoments, activeTasks))
+        }
+    }
 
     fun setPinned(id: String, pinned: Boolean) {
         viewModelScope.launch {
@@ -126,10 +178,13 @@ class MomentHomeViewModel(
         val currentIndex = ids.indexOf(id)
         val targetIndex = currentIndex + offset
         if (currentIndex < 0 || targetIndex !in ids.indices) return
-        val orderedIds = ids.toMutableList().apply {
-            this[currentIndex] = this[targetIndex]
-            this[targetIndex] = id
-        }
+        // 分组筛选只改变可见项；排序仍提交全体置顶身份，保留其他分组的位置。
+        val orderedIds = project(activeMoments, activeTasks).pinned.map { it.id }.toMutableList()
+        val globalIndex = orderedIds.indexOf(id)
+        val otherIndex = orderedIds.indexOf(ids[targetIndex])
+        if (globalIndex < 0 || otherIndex < 0) return
+        orderedIds[globalIndex] = ids[targetIndex]
+        orderedIds[otherIndex] = id
         viewModelScope.launch {
             runCatching { repository.reorderPinned(orderedIds) }
                 .onFailure { throwable ->
@@ -154,7 +209,14 @@ class MomentHomeViewModel(
         _uiState.update { it.copy(drawerOpen = true) }
     }
 
+    /** 点击标题栏不与系统边缘返回手势竞争，打开后可立即按返回关闭。 */
+    fun openDrawerFromButton() {
+        drawerOpenRequestedAtMillis = 0L
+        _uiState.update { it.copy(drawerOpen = true) }
+    }
+
     fun closeDrawer() {
+        drawerOpenRequestedAtMillis = 0L
         _uiState.update { it.copy(drawerOpen = false) }
     }
 
@@ -226,6 +288,11 @@ class MomentHomeViewModelFactory(
             clock = clockOverride ?: container.clock,
             seedMoments = seedMoments,
             settingsStore = container.settingsStore,
+            groupRepository = container.groupRepository,
         ) as T
     }
+}
+
+private object EmptyHomeGroupRepository : GroupRepositoryPort {
+    override fun observeAll() = flowOf(emptyList<Group>())
 }

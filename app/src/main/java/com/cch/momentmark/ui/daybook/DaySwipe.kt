@@ -9,26 +9,21 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.layout.Layout
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.unit.constrainHeight
 import com.cch.momentmark.ui.theme.MomentMarkTokens
 import java.time.LocalDate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 internal fun adjacentDay(date: LocalDate, delta: Int): LocalDate? =
     runCatching { date.plusDays(delta.toLong()) }.getOrNull()
 
 /** Transient input only: neither an in-flight gesture nor its offset is saved. */
-internal class DaySwipeState(private val scope: CoroutineScope) {
+internal class DaySwipeState(private val scope: CoroutineScope, private var motionEnabled: Boolean = true) {
     var progress by mutableFloatStateOf(0f); private set
     var dragging by mutableStateOf(false); private set
     var settling by mutableStateOf(false); private set
@@ -36,9 +31,21 @@ internal class DaySwipeState(private val scope: CoroutineScope) {
     val moving get() = dragging || settling || progress != 0f
     private var job: Job? = null
     private var generation = 0
+    private var pendingTarget: LocalDate? = null
+    private var pendingCommit: ((LocalDate) -> Unit)? = null
+    private var pendingEnd = 0f
     fun cancel() {
         generation++; job?.cancel(); job = null
+        pendingTarget = null; pendingCommit = null
         progress = 0f; dragging = false; settling = false
+    }
+    /** Changing display policy never ends a user-controlled drag or changes its threshold. */
+    fun updateMotion(enabled: Boolean) {
+        motionEnabled = enabled
+        if (!enabled && settling) {
+            generation++; job?.cancel(); job = null
+            finishSettle()
+        }
     }
     private var identity: Pair<LocalDate, Boolean>? = null
     fun synchronize(date: LocalDate, pickerVisible: Boolean) {
@@ -69,16 +76,30 @@ internal class DaySwipeState(private val scope: CoroutineScope) {
     private fun settle(target: LocalDate?, commit: (LocalDate) -> Unit) {
         val ticket = ++generation
         job?.cancel(); settling = true
+        pendingTarget = target
+        pendingCommit = commit
+        pendingEnd = if (target == null) 0f else if (progress < 0) -1f else 1f
+        if (!motionEnabled) {
+            finishSettle()
+            return
+        }
         job = scope.launch {
             try {
-                val end = if (target == null) 0f else if (progress < 0) -1f else 1f
-                animate(progress, end, animationSpec = tween(MomentMarkTokens.DaybookMonthSettleMs)) { value, _ -> progress = value }
-                if (ticket == generation && target != null) {
-                    landingDate = target
-                    commit(target)
-                }
-                if (target == null) progress = 0f
+                animate(progress, pendingEnd, animationSpec = tween(MomentMarkTokens.DaybookMonthSettleMs,
+                    easing = MomentMarkTokens.MotionStandardEasing)) { value, _ -> progress = value }
+                if (ticket == generation) finishSettle()
             } finally { if (ticket == generation) settling = false }
+        }
+    }
+    private fun finishSettle() {
+        val target = pendingTarget
+        val commit = pendingCommit
+        pendingTarget = null; pendingCommit = null
+        progress = pendingEnd
+        settling = false
+        if (target != null) {
+            landingDate = target
+            commit?.invoke(target)
         }
     }
 }
@@ -128,23 +149,6 @@ internal fun Modifier.daySwipeInput(
 
 /** True measured heights, full body stride and an expanded shadow clip. */
 @Composable
-internal fun DaySwipeLayout(progress: Float, modifier: Modifier = Modifier, content: @Composable (Int) -> Unit) {
-    Layout(modifier = modifier.drawWithContent {
-        if (progress == 0f) drawContent() else {
-            val shadow = MomentMarkTokens.PxShadowOffset.toPx()
-            clipRect(0f, 0f, size.width + shadow, size.height + shadow) { this@drawWithContent.drawContent() }
-        }
-    }, content = { for (delta in -1..1) content(delta) }) { children, constraints ->
-        val width = constraints.maxWidth
-        val stride = width + MomentMarkTokens.DaybookMonthPageGap.roundToPx()
-        val pages = children.map { it.measure(constraints.copy(minHeight = 0)) }
-        val neighbor = if (progress < 0) 2 else 0
-        val fraction = abs(progress).coerceIn(0f, 1f)
-        val height = (pages[1].height * (1 - fraction) + pages[neighbor].height * fraction).roundToInt()
-        layout(width, constraints.constrainHeight(height)) {
-            pages.forEachIndexed { index, page ->
-                if (index == 1 || (fraction > 0 && index == neighbor)) page.place(((index - 1 + progress) * stride).roundToInt(), 0)
-            }
-        }
-    }
+internal fun DaySwipeLayout(progress: () -> Float, modifier: Modifier = Modifier, content: @Composable (Int) -> Unit) {
+    DaybookSwipeStrip(progress, modifier, includeShadow = true, content = content)
 }

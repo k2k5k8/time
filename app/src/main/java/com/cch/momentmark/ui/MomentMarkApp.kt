@@ -8,6 +8,8 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.SeekableTransitionState
+import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.togetherWith
@@ -28,12 +30,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.ViewModelProvider
 import com.cch.momentmark.BuildConfig
 import com.cch.momentmark.data.SampleMoments
@@ -43,6 +47,8 @@ import com.cch.momentmark.ui.app.OverlayScreen
 import com.cch.momentmark.ui.components.PixelBottomNav
 import com.cch.momentmark.ui.components.PixelCanvas
 import com.cch.momentmark.ui.components.PixelUndoToast
+import com.cch.momentmark.ui.components.motionInput
+import com.cch.momentmark.ui.components.ProvidePixelDialogHost
 import com.cch.momentmark.ui.daybook.DaybookScreen
 import com.cch.momentmark.ui.daybook.DaybookViewModel
 import com.cch.momentmark.ui.daybook.DaybookViewModelFactory
@@ -58,7 +64,6 @@ import com.cch.momentmark.ui.moment.home.MomentHomeScreen
 import com.cch.momentmark.ui.moment.home.MomentHomeViewModel
 import com.cch.momentmark.ui.moment.home.MomentHomeViewModelFactory
 import com.cch.momentmark.ui.moment.home.MomentHomeVisualFixture
-import com.cch.momentmark.ui.moment.home.buildMapFilterPartyRows
 import com.cch.momentmark.ui.task.TaskFormScreen
 import com.cch.momentmark.ui.task.TaskFormViewModel
 import com.cch.momentmark.ui.task.TaskFormViewModelFactory
@@ -74,6 +79,9 @@ import com.cch.momentmark.ui.system.GroupViewModel
 import com.cch.momentmark.ui.system.GroupViewModelFactory
 import com.cch.momentmark.ui.theme.MomentMarkTheme
 import com.cch.momentmark.ui.theme.MomentMarkTokens
+import com.cch.momentmark.ui.theme.ProvideSystemMotionPolicy
+import com.cch.momentmark.ui.theme.LocalMotionPolicy
+import com.cch.momentmark.ui.theme.MotionPolicy
 import com.cch.momentmark.ui.theme.ThemeMode
 import java.time.Clock
 import java.time.Instant
@@ -94,6 +102,10 @@ private fun Context.requireComponentActivity(): ComponentActivity {
 private data class SkeletonDestination(
     val tab: MainTab,
     val overlay: OverlayScreen?,
+    val momentId: String? = null,
+    val editingMomentId: String? = null,
+    val editingTaskId: String? = null,
+    val formRevision: Long = 0L,
 )
 
 /** 路由方向只由目的地变化推导，页面本身不保存动画状态。 */
@@ -103,9 +115,12 @@ private fun AnimatedContentTransitionScope<SkeletonDestination>.isForwardNavigat
     return when {
         from.overlay == null && to.overlay != null -> true
         from.overlay != null && to.overlay == null -> false
-        from.overlay != null && to.overlay != null ->
-            // 回收站只从设置页进入；详情 → 编辑等其它叠加页切换按前进处理。
-            !(from.overlay == OverlayScreen.RECYCLE_BIN && to.overlay == OverlayScreen.SETTINGS)
+        from.overlay != null && to.overlay != null -> {
+            val backToSettings = from.overlay == OverlayScreen.RECYCLE_BIN && to.overlay == OverlayScreen.SETTINGS
+            val backToDetail = from.overlay == OverlayScreen.MOMENT_FORM &&
+                to.overlay == OverlayScreen.MOMENT_DETAIL && from.editingMomentId == to.momentId
+            !backToSettings && !backToDetail
+        }
         else -> from.tab.ordinal < to.tab.ordinal
     }
 }
@@ -205,6 +220,11 @@ private fun readDebugRecycleBin(): String = try {
  */
 @Composable
 fun MomentMarkApp() {
+    ProvideSystemMotionPolicy { MomentMarkAppContent() }
+}
+
+@Composable
+private fun MomentMarkAppContent() {
     val context = LocalContext.current
     val activity = remember(context) { context.requireComponentActivity() }
     val themeSettingsViewModel = remember(activity) {
@@ -217,7 +237,7 @@ fun MomentMarkApp() {
     val groupViewModel = remember(activity) { ViewModelProvider(activity, GroupViewModelFactory(context.applicationContext))[GroupViewModel::class.java] }
     val groupUiState by groupViewModel.uiState.collectAsState()
     // 仅 DEBUG 回收站视觉回归 fixture：`setprop debug.momentmark.recyclebin graveyard`
-    val debugRecycleBin = if (BuildConfig.DEBUG) readDebugRecycleBin() else ""
+    val debugRecycleBin = remember { if (BuildConfig.DEBUG) readDebugRecycleBin() else "" }
     val nav = rememberSaveable(saver = MomentMarkNavState.Saver) {
         // 仅 DEBUG 视觉回归 fixture：`setprop debug.momentmark.nav task` 启动即打开第 ④ 屏表单，
         // 避免截图脚本依赖坐标点击。生产构建始终为首页 + 无叠加页。
@@ -241,7 +261,7 @@ fun MomentMarkApp() {
     // 注入后用户可自由增删改，不会在后续启动被清理或回填）。
     // DEBUG 视觉回归 fixture：`setprop debug.momentmark.seed samples` 时冻结时钟到
     // 2026-08-28，用于 design.html 第①屏截图。
-    val debugSeed = if (BuildConfig.DEBUG) readDebugSeed() else ""
+    val debugSeed = remember { if (BuildConfig.DEBUG) readDebugSeed() else "" }
     val homeViewModel = remember(activity) {
         val seedFixture = debugSeed == "samples"
         ViewModelProvider(
@@ -270,7 +290,7 @@ fun MomentMarkApp() {
             MomentDetailViewModelFactory(context.applicationContext),
         )[MomentDetailViewModel::class.java]
     }
-    val debugDaybook = if (BuildConfig.DEBUG) readDebugDaybook() else ""
+    val debugDaybook = remember { if (BuildConfig.DEBUG) readDebugDaybook() else "" }
     val daybookViewModel = remember(activity) {
         ViewModelProvider(
             activity,
@@ -306,10 +326,10 @@ fun MomentMarkApp() {
     // 仅 DEBUG 视觉回归 fixture：
     // `setprop debug.momentmark.detail quest` → 直开第 ⑥ 屏任务详情（QUEST）
     // `setprop debug.momentmark.detail achievement` → 直开第 ⑦ 屏成就详情（ACHIEVEMENT）
-    val debugDetail = if (BuildConfig.DEBUG) readDebugDetail() else ""
+    val debugDetail = remember { if (BuildConfig.DEBUG) readDebugDetail() else "" }
     // 仅 DEBUG 视觉回归 fixture：`setprop debug.momentmark.drawer filter` →
     // 首页直接展开第 ⑧ 屏「分类抽屉 · 搜索」冻结帧（design.html 第⑧屏数据）。
-    val debugDrawer = if (BuildConfig.DEBUG) readDebugDrawer() else ""
+    val debugDrawer = remember { if (BuildConfig.DEBUG) readDebugDrawer() else "" }
     LaunchedEffect(debugDetail) {
         if (debugDetail == "quest" || debugDetail == "achievement") {
             val fixtureId = if (debugDetail == "achievement") {
@@ -322,15 +342,24 @@ fun MomentMarkApp() {
     }
 
     var acceptedTaskId by rememberSaveable { mutableStateOf<String?>(null) }
+    var formRevision by rememberSaveable { mutableLongStateOf(0L) }
+    val openMomentForm = { formRevision++; nav.openMomentForm() }
+    fun destinationSnapshot() = SkeletonDestination(nav.selectedTab, nav.overlay,
+        nav.selectedMomentId, nav.editingMomentId, nav.editingTaskId,
+        if (nav.overlay == OverlayScreen.MOMENT_FORM || nav.overlay == OverlayScreen.TASK_FORM) formRevision else 0L)
     var taskSavedFeedback by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(taskSavedFeedback, nav.overlay, daybookUiState.tasksDate) {
-        if (nav.overlay == null && daybookUiState.tasksDate == daybookUiState.selectedDate) {
+    // Ordinary task updates must not invalidate the whole navigation tree or restart an
+    // already visible success message. Observe only the two pending acknowledgements.
+    if (taskSavedFeedback != null && nav.overlay == null &&
+        daybookUiState.tasksDate == daybookUiState.selectedDate) {
+        LaunchedEffect(taskSavedFeedback, daybookUiState.tasksDate) {
             kotlinx.coroutines.delay(MomentMarkTokens.TaskAcceptedRowMs)
             taskSavedFeedback = null
         }
     }
-    LaunchedEffect(acceptedTaskId, nav.overlay, daybookUiState.tasks) {
-        if (nav.overlay == null && daybookUiState.tasks.any { it.id == acceptedTaskId }) {
+    if (acceptedTaskId != null && nav.overlay == null &&
+        daybookUiState.tasks.any { it.id == acceptedTaskId }) {
+        LaunchedEffect(acceptedTaskId) {
             kotlinx.coroutines.delay(MomentMarkTokens.TaskAcceptedRowMs)
             acceptedTaskId = null
         }
@@ -354,11 +383,10 @@ fun MomentMarkApp() {
         }
     }
 
-    // 当前设计稿所有页面均使用昼间任务板配色（DESIGN_SYSTEM §5）。
     MomentMarkTheme(themeMode = themeMode) {
         // The root owns the baseline restored by form/dialog windows on exit.
         val night = com.cch.momentmark.ui.theme.LocalMomentMarkNight.current
-        androidx.compose.runtime.SideEffect {
+        LaunchedEffect(activity, night) {
             androidx.core.view.WindowCompat.getInsetsController(activity.window, activity.window.decorView).apply {
                 isAppearanceLightStatusBars = !night
                 isAppearanceLightNavigationBars = !night
@@ -367,52 +395,63 @@ fun MomentMarkApp() {
         // design.html 的 .phone 内容区是 314×648 的固定画布；设备宽度不等于 314dp 时
         // 整页等比缩放，避免卡片外框随 weight(1f) 拉伸而字号/内距仍是固定 dp（DESIGN_SYSTEM §2.6）。
         PixelCanvas {
+            val destinationTarget = destinationSnapshot()
+            val routeState = remember { SeekableTransitionState(destinationTarget) }
+            val routeTransition = rememberTransition(routeState, label = "skeleton-destination")
+            val motion = LocalMotionPolicy.current
+            val enterDistance = with(LocalDensity.current) { MomentMarkTokens.MotionEnterDistance.roundToPx() }
+            LaunchedEffect(destinationTarget, motion) {
+                if (motion == MotionPolicy.Full) routeState.animateTo(destinationTarget)
+                else routeState.snapTo(destinationTarget)
+            }
+            ProvidePixelDialogHost {
             Column(
                 Modifier
                     .fillMaxSize()
                     .background(MaterialTheme.colorScheme.background),
             ) {
                 Box(Modifier.weight(1f)) {
-                    AnimatedContent(
-                        targetState = SkeletonDestination(nav.selectedTab, nav.overlay),
+                    routeTransition.AnimatedContent(
                         modifier = Modifier.fillMaxSize(),
                         transitionSpec = {
-                            // 旧、新页面若同时存在，日历/表单会在同一帧进行两棵复杂树的布局和绘制。
-                            // 因此旧页立即移除，只为新页保留 GPU 友好的短距离入场，避免掉帧。
                             val isForward = isForwardNavigation()
+                            val rootSwitch = initialState.overlay == null && targetState.overlay == null
                             val shortSave = initialState.overlay == OverlayScreen.TASK_FORM &&
                                 taskFormViewModel.uiState.value.isSaved && taskFormViewModel.uiState.value.editingTaskId != null
-                            if (shortSave) androidx.compose.animation.EnterTransition.None togetherWith ExitTransition.None else
+                            if (shortSave || motion != MotionPolicy.Full) androidx.compose.animation.EnterTransition.None togetherWith ExitTransition.None else
+                            if (rootSwitch) fadeIn(tween(MomentMarkTokens.MotionFadeMs, easing = MomentMarkTokens.MotionEnterEasing), initialAlpha = 0.96f) togetherWith ExitTransition.None else
                             (
                                 slideInHorizontally(
-                                    animationSpec = tween(MomentMarkTokens.MotionPageEnterMs),
-                                    initialOffsetX = { fullWidth ->
-                                        if (isForward) fullWidth / 3 else -fullWidth / 3
+                                    animationSpec = tween(MomentMarkTokens.MotionPageEnterMs, easing = MomentMarkTokens.MotionEnterEasing),
+                                    initialOffsetX = {
+                                        if (isForward) enterDistance else -enterDistance
                                     },
                                 ) + fadeIn(
-                                    animationSpec = tween(MomentMarkTokens.MotionPageEnterMs),
+                                    animationSpec = tween(MomentMarkTokens.MotionPageEnterMs, easing = MomentMarkTokens.MotionEnterEasing),
                                     initialAlpha = 0.96f,
                                 )
                             ) togetherWith ExitTransition.None
                         },
-                        label = "skeleton-destination",
                     ) { destination ->
+                        Box(Modifier.fillMaxSize().motionInput(destination == destinationTarget)) {
                         when (destination.overlay) {
                             OverlayScreen.MOMENT_FORM -> MomentFormScreen(
                                 viewModel = momentFormViewModel,
-                                momentId = nav.editingMomentId,
-                                onSaved = nav::completeMomentForm,
-                                onBack = nav::back,
+                                momentId = destination.editingMomentId,
+                                active = destination == destinationTarget,
+                                onSaved = { id, editing -> if (destinationSnapshot() == destination) nav.completeMomentForm(id, editing) },
+                                onBack = { if (destinationSnapshot() == destination) nav.back() },
                                 modifier = Modifier.fillMaxSize(),
                             )
                             OverlayScreen.MOMENT_DETAIL -> MomentDetailScreen(
-                                momentId = nav.selectedMomentId ?: "",
+                                momentId = destination.momentId ?: "",
+                                groups = groupUiState.groups,
                                 viewModel = momentDetailViewModel,
                                 onBack = nav::back,
-                                onEdit = nav::openMomentEdit,
+                                onEdit = { formRevision++; nav.openMomentEdit(it) },
                                 onSealed = { moment ->
                                     undoSeal = UndoSeal(RecycleBinItemType.MOMENT, moment.id, moment.title)
-                                    nav.back()
+                                    if (destinationSnapshot() == destination) nav.back()
                                 },
                                 modifier = Modifier.fillMaxSize(),
                                 fixtureState = when (debugDetail) {
@@ -423,15 +462,18 @@ fun MomentMarkApp() {
                             )
                             OverlayScreen.TASK_FORM -> TaskFormScreen(
                                 viewModel = taskFormViewModel,
-                                taskId = nav.editingTaskId,
+                                taskId = destination.editingTaskId,
+                                active = destination == destinationTarget,
                                 selectedDate = daybookUiState.selectedDate,
                                 onSaved = { originDate ->
+                                    if (destinationSnapshot() == destination) {
                                     val saved = taskFormViewModel.uiState.value
                                     taskSavedFeedback = if (saved.editingTaskId == null) "任务已接取" else "已保存"
                                     returnToTaskOrigin(originDate)
+                                    }
                                 },
-                                onAccepted = { acceptedTaskId = it },
-                                onBack = { returnToTaskOrigin(taskFormViewModel.uiState.value.originDate) },
+                                onAccepted = { if (destinationSnapshot() == destination) acceptedTaskId = it },
+                                onBack = { if (destinationSnapshot() == destination) returnToTaskOrigin(taskFormViewModel.uiState.value.originDate) },
                                 modifier = Modifier.fillMaxSize(),
                             )
                             OverlayScreen.SETTINGS -> SystemSettingsScreen(
@@ -440,9 +482,15 @@ fun MomentMarkApp() {
                                 onOpenRecycleBin = nav::openRecycleBin,
                                 themeMode = themeMode,
                                 onThemeModeChanged = themeSettingsViewModel::setThemeMode,
+                                groupState = groupUiState,
+                                onNewGroup = groupViewModel::openCreate,
+                                onGroupNameChanged = groupViewModel::updateName,
+                                onGroupIconChanged = groupViewModel::updateIcon,
+                                onGroupConfirm = groupViewModel::confirmCreate,
+                                onGroupDismiss = groupViewModel::dismissEditor,
                                 selectedTab = nav.selectedTab,
                                 onTabSelected = nav::selectTab,
-                                onNewMoment = nav::openMomentForm,
+                                onNewMoment = openMomentForm,
                                 modifier = Modifier.fillMaxSize(),
                             )
                             OverlayScreen.RECYCLE_BIN -> RecycleBinScreen(
@@ -454,7 +502,7 @@ fun MomentMarkApp() {
                                 onPurgeAll = recycleBinViewModel::purgeAll,
                                 selectedTab = nav.selectedTab,
                                 onTabSelected = nav::selectTab,
-                                onNewMoment = nav::openMomentForm,
+                                onNewMoment = openMomentForm,
                                 fixtureState = if (debugRecycleBin == "graveyard") RecycleBinVisualFixture.uiState else null,
                                 fixtureClock = if (debugRecycleBin == "graveyard") RecycleBinVisualFixture.clock else null,
                                 modifier = Modifier.fillMaxSize(),
@@ -465,12 +513,11 @@ fun MomentMarkApp() {
                                     onMomentSelected = nav::openMomentDetail,
                                     onPinnedMove = homeViewModel::movePinned,
                                     onDrawerOpen = homeViewModel::openDrawer,
+                                    onDrawerButtonOpen = homeViewModel::openDrawerFromButton,
                                     onDrawerClose = homeViewModel::closeDrawer,
                                     onOpenGroupManagement = nav::openSettings,
-                                    partyRows = buildMapFilterPartyRows(
-                                        groups = groupUiState.groups,
-                                        counts = homeUiState.filterCounts,
-                                    ),
+                                    onGroupSelected = homeViewModel::selectGroup,
+                                    onClearGroupFilter = homeViewModel::clearGroupFilter,
                                     drawerFixture = if (debugDrawer == "filter") {
                                         MomentHomeVisualFixture.mapFilter
                                     } else {
@@ -482,7 +529,7 @@ fun MomentMarkApp() {
                                     uiState = daybookUiState,
                                     acceptedTaskId = acceptedTaskId,
                                     saveFeedback = taskSavedFeedback,
-                                    onAcceptNewTask = { acceptedTaskId = null; taskSavedFeedback = null; nav.openTaskForm() },
+                                    onAcceptNewTask = { acceptedTaskId = null; taskSavedFeedback = null; formRevision++; nav.openTaskForm() },
                                     onOpenSettings = nav::openSettings,
                                     onDateSelected = daybookViewModel::selectDate,
                                     onDateConfirmed = daybookViewModel::confirmDate,
@@ -504,7 +551,7 @@ fun MomentMarkApp() {
                                     onRepeatPause = daybookViewModel::pauseRepeat,
                                     onRepeatResume = daybookViewModel::resumeRepeat,
                                     onRepeatEdited = daybookViewModel::editRepeatFuture,
-                                    onTaskEditRequested = { acceptedTaskId = null; taskSavedFeedback = null; nav.openTaskEdit(it) },
+                                    onTaskEditRequested = { acceptedTaskId = null; taskSavedFeedback = null; formRevision++; nav.openTaskEdit(it) },
                                     onTaskSealRequested = { task ->
                                         daybookViewModel.seal(task) {
                                             undoSeal = UndoSeal(RecycleBinItemType.TASK, task.id, task.title)
@@ -513,6 +560,7 @@ fun MomentMarkApp() {
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
+                        }
                         }
                     }
                     undoSeal?.let { sealed ->
@@ -532,9 +580,10 @@ fun MomentMarkApp() {
                     PixelBottomNav(
                         selectedTab = nav.selectedTab,
                         onTabSelected = nav::selectTab,
-                        onNewMoment = nav::openMomentForm,
+                        onNewMoment = openMomentForm,
                     )
                 }
+            }
             }
         }
     }

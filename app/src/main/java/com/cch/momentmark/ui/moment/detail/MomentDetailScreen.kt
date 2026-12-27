@@ -4,6 +4,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -50,6 +53,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cch.momentmark.domain.model.Moment
+import com.cch.momentmark.data.repository.Group
+import com.cch.momentmark.data.repository.GroupCatalog
+import com.cch.momentmark.ui.components.pixelGroupEmoji
 import com.cch.momentmark.domain.model.MomentDirection
 import com.cch.momentmark.domain.time.EventTimeStatus
 import com.cch.momentmark.ui.components.PixelFieldLabel
@@ -95,11 +101,14 @@ fun MomentDetailScreen(
     onSealed: (Moment) -> Unit,
     modifier: Modifier = Modifier,
     fixtureState: MomentDetailUiState? = null,
+    groups: List<Group> = emptyList(),
 ) {
     val state by viewModel.uiState.collectAsState()
     LaunchedEffect(momentId, fixtureState) { if (fixtureState == null) viewModel.load(momentId) }
     MomentDetailContent(
-        state = fixtureState ?: state,
+        state = fixtureState ?: state.takeIf { it.moment == null || it.moment.id == momentId }
+            ?: MomentDetailUiState(),
+        groups = groups,
         onBack = onBack,
         onEdit = onEdit,
         onTogglePinned = viewModel::togglePinned,
@@ -118,16 +127,27 @@ internal fun MomentDetailContent(
     onSeal: ((Moment) -> Unit) -> Unit,
     onSealed: (Moment) -> Unit,
     modifier: Modifier = Modifier,
+    groups: List<Group> = emptyList(),
 ) {
     val extended = LocalMmExtendedColors.current
     val moment = state.moment
-    var confirmSeal by remember { mutableStateOf(false) }
+    var confirmSeal by remember(moment?.id) { mutableStateOf(false) }
+    val groupLabel = remember(moment?.groupId, groups) {
+        val reference = moment?.groupId
+        val group = GroupCatalog.resolve(reference, groups)
+        when {
+            group != null -> "${pixelGroupEmoji(group.iconKey)} ${group.name}"
+            reference.isNullOrBlank() -> "未分组"
+            else -> "✨ ${GroupCatalog.displayName(reference)}"
+        }
+    }
     val isAchievement = moment != null && state.status.isAchievementDisplay(moment)
     Column(
         modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
+            .navigationBarsPadding()
             .verticalScroll(rememberScrollState()),
     ) {
         when {
@@ -137,6 +157,7 @@ internal fun MomentDetailContent(
                 if (isAchievement) {
                     AchievementBranch(
                         state = state,
+                        groupLabel = groupLabel,
                         moment = moment,
                         onBack = onBack,
                         onEdit = onEdit,
@@ -146,6 +167,7 @@ internal fun MomentDetailContent(
                 } else {
                     QuestBranch(
                         state = state,
+                        groupLabel = groupLabel,
                         moment = moment,
                         onBack = onBack,
                         onEdit = onEdit,
@@ -180,6 +202,7 @@ internal fun MomentDetailContent(
 @Composable
 private fun AchievementBranch(
     state: MomentDetailUiState,
+    groupLabel: String,
     moment: Moment,
     onBack: () -> Unit,
     onEdit: (String) -> Unit,
@@ -238,7 +261,7 @@ private fun AchievementBranch(
                         platformStyle = MmNoFontPadding,
                     ),
                     color = ink,
-                    maxLines = 1,
+                    textAlign = TextAlign.Center,
                     modifier = Modifier.padding(top = tokens.AchievementBannerTitleTopGap),
                 )
                 Text(
@@ -267,7 +290,8 @@ private fun AchievementBranch(
                 Text(
                     text = "SINCE ${moment.anchorDate.format(DetailDateFormatter)} · " +
                         "${moment.anchorDate.dayOfWeek.getDisplayName(JavaTimeTextStyle.FULL, Locale.CHINA)} · " +
-                        (moment.groupId ?: "无阵营"),
+                        groupLabel,
+                    textAlign = TextAlign.Center,
                     style = monoHud.copy(
                         fontSize = tokens.AchievementBannerSinceFontSize,
                         lineHeight = tokens.AchievementBannerSinceLineHeight,
@@ -378,9 +402,11 @@ private fun AchievementBranch(
  * statusbar → px4 主横幅(MAIN QUEST/EXP/标题/倒数大数字/经验格/PROGRESS·UNLOCK)
  * → LORE → 前置目标 → DUE/GROUP/RARITY → [编辑][继续冒险] → 放弃链。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QuestBranch(
     state: MomentDetailUiState,
+    groupLabel: String,
     moment: Moment,
     onBack: () -> Unit,
     onEdit: (String) -> Unit,
@@ -434,7 +460,6 @@ private fun QuestBranch(
                         platformStyle = MmNoFontPadding,
                     ),
                     color = ink,
-                    maxLines = 1,
                     modifier = Modifier.padding(top = MomentMarkTokens.DetailBannerTitleTopGap),
                 )
                 Row(
@@ -604,17 +629,18 @@ private fun QuestBranch(
         // ── DUE / GROUP / RARITY ───────────────────────────────────
         Spacer(Modifier.height(MomentMarkTokens.DetailPanelMarginTop))
         PixelPanel(Modifier.fillMaxWidth()) {
-            Row(
+            FlowRow(
                 Modifier
                     .fillMaxWidth()
                     .padding(
                         horizontal = MomentMarkTokens.DetailMetaPaddingHorizontal,
                         vertical = MomentMarkTokens.DetailMetaPaddingVertical,
                     ),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(MomentMarkTokens.SpaceCard, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(MomentMarkTokens.SpaceCompact),
             ) {
                 MetaCell("DUE", moment.anchorDate.format(DetailDateFormatter))
-                MetaCell("GROUP", moment.groupId ?: "无阵营")
+                MetaCell("GROUP", groupLabel)
                 Column {
                     Text(
                         "RARITY",

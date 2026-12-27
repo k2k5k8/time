@@ -23,7 +23,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.state.ToggleableState
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.cch.momentmark.ui.components.*
@@ -43,22 +42,24 @@ internal fun TaskActionDialog(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val density = LocalDensity.current
-    Dialog(onDismissRequest = { if (dismissEnabled) onDismiss() },
-        properties = DialogProperties(decorFitsSystemWindows = !avoidIme)) {
+    var closing by remember { mutableStateOf(false) }
+    fun dismiss() { if (dismissEnabled && !closing) { closing = true; onDismiss() } }
+    PixelMotionDialog(onDismissRequest = ::dismiss, visible = !closing,
+        properties = DialogProperties(decorFitsSystemWindows = !avoidIme)) { visual ->
         CompositionLocalProvider(LocalDensity provides density) {
             if (avoidIme) {
                 val window = (LocalView.current.parent as DialogWindowProvider).window
                 SideEffect { window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE) }
             }
-            PixelPanel(Modifier.then(if (avoidIme) Modifier.windowInsetsPadding(
+            PixelPanel(Modifier.then(visual).then(if (avoidIme) Modifier.windowInsetsPadding(
                 WindowInsets.systemBars.union(WindowInsets.ime)) else Modifier).fillMaxWidth().testTag(tag)) {
                 Column(Modifier.fillMaxWidth().padding(MomentMarkTokens.SpaceInner)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(MomentMarkTokens.SpaceUnit)) {
                         Text(title, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.titleSmall)
-                        TaskActionButton(closeLabel, PixelButtonIcon.Close, onDismiss,
-                            Modifier.testTag(closeTag), enabled = dismissEnabled, layout = PixelButtonLayout.Icon)
+                        TaskActionButton(closeLabel, PixelButtonIcon.Close, ::dismiss,
+                            Modifier.testTag(closeTag), enabled = dismissEnabled && !closing, layout = PixelButtonLayout.Icon)
                     }
                     subtitle?.let { Text(it, Modifier.padding(bottom = MomentMarkTokens.SpaceUnit),
                         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }

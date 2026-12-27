@@ -1,5 +1,6 @@
 package com.cch.momentmark.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -11,4 +12,5 @@ data class GroupEntity(
     val sortOrder: Int,
     val createdAt: Long,
     val updatedAt: Long,
+    @ColumnInfo(defaultValue = "'default'") val iconKey: String = "default",
 )

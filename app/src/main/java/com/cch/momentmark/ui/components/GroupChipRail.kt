@@ -2,11 +2,17 @@ package com.cch.momentmark.ui.components
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.runtime.key
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -20,18 +26,13 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cch.momentmark.ui.theme.MomentMarkTokens
 
 data class GroupChipItem(val id: String, val label: String, val iconKey: String? = null)
 
-/**
- * 分组线路选择轨道：横向溢出、内容尺寸 chip，对应 design.html `.party-rail`。
- *
- * 不再使用 weight(1f) 把所有 chip 拉伸等宽；每个 chip 自适应内容宽度。
- * 「无阵营」以 includeNone 控制；当前选中的 chip 可传入高亮的 borderColor（默认 secondary）。
- */
+/** Show every route on the form. Long names and large fonts wrap inside their own chip. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GroupChipRail(
     items: List<GroupChipItem>,
@@ -44,8 +45,9 @@ fun GroupChipRail(
     selectedBackgroundColor: Color = MaterialTheme.colorScheme.secondary,
     unselectedBackgroundColor: Color = MaterialTheme.colorScheme.surface,
 ) {
-    Row(
-        modifier = modifier.horizontalScroll(rememberScrollState()),
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(MomentMarkTokens.SpaceUnit),
         horizontalArrangement = Arrangement.spacedBy(MomentMarkTokens.FormPartyRailGap),
     ) {
         if (includeNone) {
@@ -60,15 +62,17 @@ fun GroupChipRail(
             )
         }
         items.forEach { item ->
+            key(item.id) {
             GroupChipItemView(
                 item = item,
                 selected = selectedGroupId == item.id,
-                onSelected = { onGroupSelected(item.id) },
+                onSelected = { onGroupSelected(if (!includeNone && item.id == selectedGroupId) "" else item.id) },
                 selectedBorderColor = selectedBorderColor,
                 unselectedBorderColor = unselectedBorderColor,
                 selectedBackgroundColor = selectedBackgroundColor,
                 unselectedBackgroundColor = unselectedBackgroundColor,
             )
+            }
         }
     }
 }
@@ -97,56 +101,49 @@ private fun GroupChipItemView(
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
-    PixelPanel(
-        modifier = Modifier.semantics {
-            contentDescription = "分组 ${item.label}"
-            this.selected = selected
-        }.clickable(interactionSource = pressInteraction, indication = null, role = Role.RadioButton) { onSelected() },
-        backgroundColor = bg,
-        borderColor = border,
-        borderWidth = MomentMarkTokens.CheckboxStrokeWidth, // 对应 HTML `.party-rail > *` 的 2.5px 实边
-        shadowColor = MaterialTheme.colorScheme.outline,
-        pressInteractionSource = pressInteraction,
+    val touchHeight = with(LocalDensity.current) {
+        (MomentMarkTokens.ButtonTouchTargetMin.value * LocalView.current.resources.displayMetrics.density).toDp()
+    }
+    Box(
+        modifier = Modifier
+            .heightIn(min = touchHeight)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "分组 ${item.label}"
+                this.selected = selected
+            }
+            .clickable(interactionSource = pressInteraction, indication = null, role = Role.RadioButton, onClick = onSelected),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(
-            modifier = Modifier.padding(
-                horizontal = MomentMarkTokens.FormChipPaddingHorizontal,
-                vertical = MomentMarkTokens.FormChipPaddingVertical,
-            ),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        PixelPanel(
+            backgroundColor = bg,
+            borderColor = border,
+            borderWidth = MomentMarkTokens.PxThinBorderWidth,
+            shadowOffset = MomentMarkTokens.PxShadowOffsetSmall,
+            fillWidth = false,
+            sunken = selected,
+            pressInteractionSource = pressInteraction,
         ) {
-            item.iconKey?.let { key ->
+            Row(
+                modifier = Modifier.padding(
+                    horizontal = MomentMarkTokens.SpaceCompact,
+                    vertical = MomentMarkTokens.FormChipPaddingVertical,
+                ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(MomentMarkTokens.SpaceUnit),
+            ) {
+                item.iconKey?.let {
+                    Text(pixelGroupEmoji(it), style = TextStyle(fontSize = 14.sp, lineHeight = 18.sp))
+                }
                 Text(
-                    text = resolveChipIcon(key),
-                    // design.html `.party-rail > *{font-size:10px}`：emoji 与文字同为 10px。
-                    style = TextStyle(
-                        fontSize = 10.sp,
+                    item.label,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
                         lineHeight = MomentMarkTokens.FormChipLineHeight,
                     ),
+                    color = text,
                 )
             }
-            Text(
-                text = item.label,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 10.sp,
-                    lineHeight = MomentMarkTokens.FormChipLineHeight,
-                ),
-                color = text,
-            )
         }
     }
-}
-
-private fun resolveChipIcon(key: String): String = when (key) {
-    "travel" -> "✈️"
-    "work" -> "💼"
-    "heart" -> "💞"
-    "study" -> "🎓"
-    "family" -> "🏠"
-    "health" -> "🍎"
-    "memory" -> "🎁"
-    "inspire" -> "💡"
-    else -> "✨"
 }

@@ -33,6 +33,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cch.momentmark.ui.components.GroupChipItem
 import com.cch.momentmark.ui.components.GroupChipRail
+import com.cch.momentmark.ui.components.GroupEditorDialog
+import com.cch.momentmark.ui.components.PixelButton
+import com.cch.momentmark.ui.components.PixelButtonLayout
 import com.cch.momentmark.ui.components.PageTitlePanel
 import com.cch.momentmark.ui.components.PixelDateSelector
 import com.cch.momentmark.ui.components.PixelFieldLabel
@@ -43,6 +46,7 @@ import com.cch.momentmark.ui.components.PixelStatusHud
 import com.cch.momentmark.ui.components.PixelTextInput
 import com.cch.momentmark.domain.model.MomentDirection
 import com.cch.momentmark.data.repository.Group
+import com.cch.momentmark.data.repository.GroupCatalog
 import com.cch.momentmark.ui.theme.LocalMmExtendedColors
 import com.cch.momentmark.ui.theme.MomentMarkTokens
 
@@ -58,10 +62,12 @@ fun MomentFormScreen(
     onSaved: (savedMomentId: String, wasEditing: Boolean) -> Unit,
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    active: Boolean = true,
 ) {
     val state by viewModel.uiState.collectAsState()
-    LaunchedEffect(momentId) { viewModel.start(momentId) }
-    LaunchedEffect(state.savedMomentId) {
+    LaunchedEffect(momentId, active) { if (active) viewModel.start(momentId) }
+    LaunchedEffect(state.savedMomentId, active) {
+        if (!active) return@LaunchedEffect
         state.savedMomentId?.let { savedMomentId ->
             val wasEditing = state.savedWasEditing
             viewModel.consumeSaved()
@@ -76,11 +82,13 @@ fun MomentFormScreen(
         onGroupChanged = viewModel::updateGroup,
         onRaritySelected = viewModel::selectRarity,
         onDateChanged = viewModel::updateAnchorDate,
-        onYearSelected = viewModel::selectYear,
-        onMonthSelected = viewModel::selectMonth,
-        onDaySelected = viewModel::selectDay,
         onSave = viewModel::submit,
         onBack = onBack,
+        onNewGroup = viewModel::openGroupEditor,
+        onGroupNameChanged = viewModel::updateGroupName,
+        onGroupIconChanged = viewModel::updateGroupIcon,
+        onGroupConfirm = viewModel::createGroup,
+        onGroupDismiss = viewModel::dismissGroupEditor,
         modifier = modifier,
     )
 }
@@ -94,12 +102,14 @@ internal fun MomentFormContent(
     onGroupChanged: (String) -> Unit,
     onRaritySelected: (Int?) -> Unit,
     onDateChanged: (String) -> Unit,
-    onYearSelected: (Int) -> Unit = {},
-    onMonthSelected: (Int) -> Unit = {},
-    onDaySelected: (Int) -> Unit = {},
     onSave: () -> Unit,
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    onNewGroup: () -> Unit = {},
+    onGroupNameChanged: (String) -> Unit = {},
+    onGroupIconChanged: (String) -> Unit = {},
+    onGroupConfirm: () -> Unit = {},
+    onGroupDismiss: () -> Unit = {},
 ) {
     val extended = LocalMmExtendedColors.current
     // design.html 结构：`.statusbar` 与 `.pagetitle` 固定，只有 `.form-scroll` 滚动。
@@ -206,9 +216,7 @@ internal fun MomentFormContent(
             year = state.selectedYear,
             month = state.selectedMonth,
             day = state.selectedDay,
-            onYearSelected = onYearSelected,
-            onMonthSelected = onMonthSelected,
-            onDaySelected = onDaySelected,
+            onDateSelected = { onDateChanged(it.toString()) },
             helperLabel = if (state.direction == MomentDirection.FUTURE_COUNTDOWN) {
                 "[x] 全天"
             } else {
@@ -246,12 +254,13 @@ internal fun MomentFormContent(
         )
         // 分组线路 + 重要度：design 把两个分组在同一 `.px` panel 内排版。
         GroupAndRarityPanel(
-            groups = state.groups,
-            selectedGroupId = state.groupId,
+            groups = GroupCatalog.availableGroups(state.groups, listOf(state.groupId)),
+            selectedGroupId = GroupCatalog.resolve(state.groupId, state.groups)?.id ?: state.groupId,
             rarity = state.rarity,
             isPast = state.direction == MomentDirection.PAST_ACHIEVEMENT,
             onGroupChanged = onGroupChanged,
             onRaritySelected = onRaritySelected,
+            onNewGroup = onNewGroup,
         )
         // 过去模式专有：周年提醒行（design.html `.px` flex between）。仅视觉复刻，未接入提醒逻辑。
         if (state.direction == MomentDirection.PAST_ACHIEVEMENT) {
@@ -271,6 +280,18 @@ internal fun MomentFormContent(
             onSave = onSave,
         )
         }
+    }
+    if (state.groupEditorOpen) {
+        GroupEditorDialog(
+            name = state.groupName,
+            iconKey = state.groupIconKey,
+            isSaving = state.isCreatingGroup,
+            errorMessage = state.groupErrorMessage,
+            onNameChanged = onGroupNameChanged,
+            onIconChanged = onGroupIconChanged,
+            onConfirm = onGroupConfirm,
+            onDismiss = onGroupDismiss,
+        )
     }
 }
 
@@ -409,6 +430,7 @@ private fun GroupAndRarityPanel(
     isPast: Boolean,
     onGroupChanged: (String) -> Unit,
     onRaritySelected: (Int?) -> Unit,
+    onNewGroup: () -> Unit,
 ) {
     val selectedBorder = if (isPast) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
     val selectedBg = if (isPast) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
@@ -423,16 +445,19 @@ private fun GroupAndRarityPanel(
         ) {
             PixelFieldLabel("▸ 分组线路 PARTY")
             val chipItems = groups.map { GroupChipItem(it.id, it.name, it.iconKey) }
-            // P0 当前还没有真实分组时，给出一组示例 chip 与设计稿对应（仅在 debug 截屏时启用）。
-            val items = if (chipItems.isEmpty()) defaultGroupChips else chipItems
-            // design.html `.party-rail{...;margin-top:8px}`；首项就是「🎓 学业」，没有「无阵营」chip。
             GroupChipRail(
-                items = items,
+                items = chipItems,
                 selectedGroupId = selectedGroupId,
                 onGroupSelected = onGroupChanged,
                 selectedBorderColor = selectedBorder,
                 selectedBackgroundColor = selectedBg,
                 includeNone = false,
+                modifier = Modifier.padding(top = MomentMarkTokens.SpaceCompact),
+            )
+            PixelButton(
+                label = "＋ 新建分组路线",
+                onClick = onNewGroup,
+                layout = PixelButtonLayout.Compact,
                 modifier = Modifier.padding(top = MomentMarkTokens.SpaceCompact),
             )
             // design.html 该行 `margin-top:10px`：左 label、右 3 星触摸行（13/17/21px 递进字号）。
@@ -499,15 +524,3 @@ private fun SubmitButton(direction: MomentDirection, isSaving: Boolean, isEditin
         )
     }
 }
-
-/** 截屏 fixture：design.html 第 ②③ 屏的预置分组 chip。 */
-private val defaultGroupChips: List<GroupChipItem> = listOf(
-    GroupChipItem("study", "学业", "study"),
-    GroupChipItem("heart", "生活", "heart"),
-    GroupChipItem("travel", "旅行", "travel"),
-    GroupChipItem("work", "工作", "work"),
-    GroupChipItem("family", "家庭", "family"),
-    GroupChipItem("health", "健康", "health"),
-    GroupChipItem("memory", "纪念", "memory"),
-    GroupChipItem("inspire", "灵感", "inspire"),
-)

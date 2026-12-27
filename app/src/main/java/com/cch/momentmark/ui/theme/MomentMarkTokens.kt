@@ -1,5 +1,6 @@
 package com.cch.momentmark.ui.theme
 
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.TextStyle
@@ -475,7 +476,7 @@ object MomentMarkTokens {
     val MapFilterBackdropMetaLineHeight = 11.sp
     val MapFilterBackdropMetaTopGap = 3.dp
     // 压暗层 `rgba(43,38,32,.45)`（区别于通用 AlphaScrim .5）。
-    const val MapFilterScrimAlpha = 0.45f
+    const val MapFilterScrimAlpha = 0.5f
     // 抽屉 `.px4`：left 10 / top 6 / bottom 6 / width 222；`padding:12px 12px;border:3px` → 15。
     val MapFilterDrawerOffsetStart = 10.dp
     val MapFilterDrawerOffsetTop = 6.dp
@@ -605,8 +606,15 @@ object MomentMarkTokens {
     val RecycleBinPurgeAllLineHeight = 14.sp
 
     // ── 动效 ────────────────────────────────────────────
+    val MotionEnterEasing = CubicBezierEasing(0f, 0f, 0.2f, 1f)
+    val MotionStandardEasing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+    val MotionExitEasing = CubicBezierEasing(0.4f, 0f, 1f, 1f)
     const val MotionStepMs = 200          // 阶梯式变化（减血/落位）
     const val MotionPressMs = 100         // 快速单击的按压反馈最短可见时长
+    const val MotionFadeMs = 120
+    const val MotionExitMs = 120
+    val MotionEnterDistance = 24.dp
+    val MotionDialogDistance = 8.dp
     /** 路由页仅为新页保留轻量入场，旧页立即移除以避免双页面叠绘。 */
     const val MotionPageEnterMs = 160
     // DB-15: 200ms stamp + 160ms existing return = 360ms at system scale 1.

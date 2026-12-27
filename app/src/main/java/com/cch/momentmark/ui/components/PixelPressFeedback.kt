@@ -13,6 +13,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import com.cch.momentmark.ui.theme.MomentMarkTokens
+import com.cch.momentmark.ui.theme.LocalMotionPolicy
+import com.cch.momentmark.ui.theme.MotionPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -24,16 +26,29 @@ internal class PixelPressFeedback(private val scope: CoroutineScope) {
         private set
     private var startedAt = 0L
     private var releaseJob: Job? = null
+    private var pointerDown = false
+    private var motionPolicy = MotionPolicy.Full
+
+    fun updateMotionPolicy(policy: MotionPolicy) {
+        motionPolicy = policy
+        if (policy != MotionPolicy.Full) {
+            releaseJob?.cancel()
+            // A finger still held down keeps its static feedback. Only the extra hold ends.
+            if (!pointerDown) pressed = false
+        }
+    }
 
     fun begin(time: Long) {
         releaseJob?.cancel()
         startedAt = time
+        pointerDown = true
         pressed = true
     }
 
     fun end(time: Long, cancelled: Boolean) {
         releaseJob?.cancel()
-        val remaining = if (cancelled) 0L else
+        pointerDown = false
+        val remaining = if (cancelled || motionPolicy != MotionPolicy.Full) 0L else
             (MomentMarkTokens.MotionPressMs - (time - startedAt)).coerceAtLeast(0L)
         if (remaining == 0L) pressed = false
         else releaseJob = scope.launch {
@@ -44,6 +59,7 @@ internal class PixelPressFeedback(private val scope: CoroutineScope) {
 
     fun cancel() {
         releaseJob?.cancel()
+        pointerDown = false
         pressed = false
     }
 }
@@ -52,6 +68,11 @@ internal class PixelPressFeedback(private val scope: CoroutineScope) {
 internal fun rememberPixelPressFeedback(enabled: Boolean): PixelPressFeedback {
     val scope = rememberCoroutineScope()
     val feedback = remember(scope) { PixelPressFeedback(scope) }
+    val policy = LocalMotionPolicy.current
+    DisposableEffect(feedback, policy) {
+        feedback.updateMotionPolicy(policy)
+        onDispose { }
+    }
     DisposableEffect(feedback, enabled) {
         if (!enabled) feedback.cancel()
         onDispose { feedback.cancel() }

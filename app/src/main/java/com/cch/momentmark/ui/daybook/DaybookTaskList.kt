@@ -25,6 +25,8 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import com.cch.momentmark.ui.components.PixelTaskRow
 import com.cch.momentmark.ui.components.TaskRowPresentation
 import com.cch.momentmark.ui.theme.MomentMarkTokens
+import com.cch.momentmark.ui.theme.LocalMotionPolicy
+import com.cch.momentmark.ui.theme.MotionPolicy
 import java.time.Clock
 import java.time.LocalDate
 import java.time.ZoneId
@@ -49,16 +51,19 @@ internal fun DaybookTaskList(
     requestCompletion: ((Task, (Boolean) -> Unit) -> Unit)? = null,
     completionBusy: Set<String> = emptySet(),
 ) {
+    val motion = LocalMotionPolicy.current == MotionPolicy.Full
     var now by remember(clock) { mutableStateOf(clock.instant()) }
     LaunchedEffect(clock) { while (true) {
         now = clock.instant()
         val midnight = LocalDate.now(clock).plusDays(1).atStartOfDay(clock.zone).toInstant()
         delay(minOf(30_000L, java.time.Duration.between(now, midnight).toMillis().coerceAtLeast(1L)))
     } }
-    val history = tasks.filter { it.deletedAt == null && (it.movedTo != null || it.isSkipped || it.repeatDisplay == com.cch.momentmark.domain.model.RepeatDisplay.UNRECORDED) }
+    val history = remember(tasks) { tasks.filter { it.deletedAt == null && (it.movedTo != null || it.isSkipped || it.repeatDisplay == com.cch.momentmark.domain.model.RepeatDisplay.UNRECORDED) } }
     val holds = transitions?.entries?.filterKeys { it.date == date }.orEmpty()
-    val projection = projectDaybookTasks(tasks, Clock.fixed(now, clock.zone), plans, date,
-        holds.values.map { CompletionHold(it.task, it.period, it.order) })
+    val projection = remember(tasks, now, clock.zone, plans, date, holds) {
+        projectDaybookTasks(tasks, Clock.fixed(now, clock.zone), plans, date,
+            holds.values.map { CompletionHold(it.task, it.period, it.order) })
+    }
     val density = LocalDensity.current
     val largeFont = density.fontScale > 1.3f
     val futureTrack = projection.future && !completedOnly
@@ -103,8 +108,14 @@ internal fun DaybookTaskList(
                 }, if (plan.important) "重要" else null).joinToString("，")
         }).filterNotNull().joinToString("，")
         val requester = remember(task.id) { BringIntoViewRequester() }
-        LaunchedEffect(task.id == acceptedTaskId) {
-            if (task.id == acceptedTaskId) { delay(180); requester.bringIntoView() }
+        var positioningConsumed by remember(task.id) { mutableStateOf(false) }
+        LaunchedEffect(task.id == acceptedTaskId, motion) {
+            if (task.id != acceptedTaskId) positioningConsumed = false
+            else if (!positioningConsumed) {
+                // Reduction cancels the current optional positioning without replay on Full.
+                positioningConsumed = true
+                if (motion) { delay(180); requester.bringIntoView() }
+            }
         }
         Row(Modifier.fillMaxWidth().testTag("daybook-task-row-${task.id}")
             .then(if (futureTrack && period != null && !historical) Modifier.drawBehind {
@@ -139,7 +150,7 @@ internal fun DaybookTaskList(
                     !historical && (deadlineState == TaskDeadlineState.OVERDUE || deadlineState == TaskDeadlineState.SOON), completedOnly || largeFont || projection.future, titleActionLabel = if (task.movedTo != null) "定位目标日期" else "查看任务操作",
                     mark = if (confirmed) com.cch.momentmark.ui.components.TaskRowMark.CHECK else if (busy) com.cch.momentmark.ui.components.TaskRowMark.BUSY else rowState.mark, rowActionEnabled = rowState.canOpen, sealEnabled = rowState.canSeal, emphasized = !routine, showSeparator = !foreground,
                     important = foreground && plan.important, showRiskIcon = foreground, indicatorsBelowTitle = futureTrack,
-                    completionPending = busy && !confirmed, strikeProgress = transition?.strike?.value),
+                    completionPending = busy && !confirmed),
                 onToggleCompleted = { if (enabled && !busy) {
                     val entry = transitions?.begin(date, task, projection)
                     if (requestCompletion != null) requestCompletion(task) { success ->
@@ -160,6 +171,7 @@ internal fun DaybookTaskList(
                     else -> Modifier
                 }), enabled = enabled && !busy,
                 completionEnabled = rowState.canComplete,
+                strikeProgressProvider = if (transition == null) null else ({ transition.strike.value }),
             ) }
             if (futureTrack && !historical) {
                 Spacer(Modifier.width(MomentMarkTokens.DaybookFutureAxisWidth + MomentMarkTokens.DaybookFutureAxisGap))

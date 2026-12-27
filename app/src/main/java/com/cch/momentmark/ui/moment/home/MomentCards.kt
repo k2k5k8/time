@@ -6,9 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
@@ -18,6 +16,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -28,6 +28,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
+import com.cch.momentmark.data.repository.Group
+import com.cch.momentmark.data.repository.GroupCatalog
 import com.cch.momentmark.domain.model.MomentCardState
 import com.cch.momentmark.domain.model.TaskCardState
 import com.cch.momentmark.domain.model.TaskType
@@ -66,14 +68,32 @@ private fun MomentCardState.badgeKind(): MomentBadgeKind = when {
 }
 
 /** 语义节点合并为完整中文描述（DESIGN_SYSTEM §6.5）。 */
-private fun MomentCardState.accessibilityDescription(): String {
+internal fun MomentCardState.accessibilityDescription(group: Group? = null): String {
     val countText = when (status) {
         EventTimeStatus.TODAY -> "就是今天"
         EventTimeStatus.FUTURE -> "还有 $days 天"
         EventTimeStatus.PAST -> "已经 $days 天"
     }
-    val groupText = groupId?.let { "，分组 $it" } ?: ""
+    val groupText = (group?.name ?: groupId)?.let { "，分组 $it" } ?: ""
     return "$title，$countText，${anchorDate.format(CardDateFormatter)}$groupText"
+}
+
+/** 以原稿比例为最低高度，图标、长日期和大字体需要的额外空间由内容撑开。 */
+private fun Modifier.cardBody(ratio: Float) = layout { measurable, constraints ->
+    val minimum = if (constraints.hasBoundedWidth && fontScale <= 1.3f) {
+        (constraints.maxWidth / ratio).toInt().coerceIn(constraints.minHeight, constraints.maxHeight)
+    } else constraints.minHeight
+    val child = measurable.measure(constraints.copy(minHeight = minimum))
+    layout(child.width, child.height) { child.placeRelative(0, 0) }
+}
+
+@Composable
+private fun CardIcon(iconKey: String, color: Color = MaterialTheme.colorScheme.onSurface) {
+    val size = with(LocalDensity.current) {
+        maxOf(MomentMarkTokens.HomeSmallCardIconSize, MomentMarkTokens.HomeSmallCardIconFontSize.toDp() * 1.35f)
+    }
+    PixelIconSlot(iconKey = iconKey, iconColor = color, showBackground = false,
+        boxSize = size, iconFontSize = MomentMarkTokens.HomeSmallCardIconFontSize)
 }
 
 /**
@@ -84,6 +104,8 @@ fun MomentPinnedCard(
     card: MomentCardState,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    group: Group? = GroupCatalog.resolve(card.groupId, emptyList()),
+    actions: (@Composable () -> Unit)? = null,
 ) {
     HomeAchievementCard(
         title = card.title,
@@ -93,9 +115,11 @@ fun MomentPinnedCard(
         milestoneDaysRemaining = card.nextMilestone?.daysRemaining,
         milestoneProgress = card.nextMilestone?.progressFraction,
         isPinned = card.isPinned,
+        actions = actions,
+        iconKey = group?.iconKey ?: "default",
         onClick = onClick,
         modifier = modifier,
-        semanticDescription = card.accessibilityDescription(),
+        semanticDescription = card.accessibilityDescription(group),
     )
 }
 
@@ -114,14 +138,13 @@ fun HomeAchievementCard(
     onClick: () -> Unit = {},
     modifier: Modifier = Modifier,
     semanticDescription: String? = null,
+    iconKey: String? = null,
+    actions: (@Composable () -> Unit)? = null,
 ) {
     val extended = LocalMmExtendedColors.current
     val pressInteraction = remember { MutableInteractionSource() }
     val frameModifier = modifier
         .fillMaxWidth()
-        // aspectRatio 已按兰亭黑实际行高调整为 290/150，比 DESIGN 142dp 多 8dp 容纳数字行，
-        // meta 行（下一里程碑 X 天）距 bottom border 12.5dp，与 DESIGN 一致。
-        .aspectRatio(MomentMarkTokens.HomeAchievementAspectRatio)
         .clickable(interactionSource = pressInteraction, indication = null, role = Role.Button, onClick = onClick)
         .semantics(mergeDescendants = true) {
             contentDescription = semanticDescription
@@ -129,7 +152,7 @@ fun HomeAchievementCard(
         }
     val content: @Composable () -> Unit = {
         Column(
-            Modifier.fillMaxWidth().padding(
+            Modifier.fillMaxWidth().cardBody(MomentMarkTokens.HomeAchievementAspectRatio).padding(
                 start = MomentMarkTokens.HomeAchievementPaddingHorizontal,
                 top = MomentMarkTokens.HomeAchievementPaddingTop,
                 end = MomentMarkTokens.HomeAchievementPaddingHorizontal,
@@ -143,15 +166,20 @@ fun HomeAchievementCard(
             ) {
                 Text(
                     text = "🏆 ACHIEVEMENT 成就 · 正数",
+                    modifier = Modifier.weight(1f),
                     style = TextStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.ExtraBold, fontSize = MomentMarkTokens.HomeAchievementHudFontSize, lineHeight = 11.sp),
                     color = extended.goldInk,
                 )
-                if (isPinned) {
-                    Text(
-                        text = "★ 置顶",
-                        style = TextStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.ExtraBold, fontSize = MomentMarkTokens.HomeAchievementHudFontSize, lineHeight = 11.sp),
-                        color = MaterialTheme.colorScheme.tertiary,
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    actions?.invoke()
+                    if (isPinned && actions == null) {
+                        Text(
+                            text = "★ 置顶",
+                            style = TextStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.ExtraBold, fontSize = MomentMarkTokens.HomeAchievementHudFontSize, lineHeight = 11.sp),
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
+                    iconKey?.let { CardIcon(it) }
                 }
             }
             Row(
@@ -159,23 +187,23 @@ fun HomeAchievementCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth().padding(top = MomentMarkTokens.HomeAchievementMainGap),
             ) {
-                Column {
+                Column(Modifier.weight(1f).padding(end = MomentMarkTokens.SpaceUnit)) {
                     Text(
                         text = title,
                         style = TextStyle(fontFamily = MmHomeDisplayFont, fontWeight = FontWeight.ExtraBold, fontSize = MomentMarkTokens.HomeAchievementTitleFontSize, lineHeight = 17.sp),
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
+                        maxLines = if (LocalDensity.current.fontScale > 1.3f) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Row {
                         Text(
-                            text = days.toString(),
+                            text = if (days == 0L) "就是今天" else days.toString(),
                             style = TextStyle(fontFamily = MmHomeDisplayFont, fontWeight = FontWeight.ExtraBold, fontSize = MomentMarkTokens.HomeAchievementNumberFontSize, lineHeight = MomentMarkTokens.HomeAchievementNumberLineHeight),
                             color = extended.goldInk,
                             modifier = Modifier.alignByBaseline(),
                         )
                         Text(
-                            text = " 天",
+                            text = if (days == 0L) "" else " 天",
                             style = TextStyle(fontFamily = MmHomeDisplayFont, fontWeight = FontWeight.ExtraBold, fontSize = MomentMarkTokens.HomeAchievementUnitFontSize, lineHeight = 14.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier
@@ -202,6 +230,7 @@ fun HomeAchievementCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
+                        modifier = Modifier.weight(1f),
                         text = "下一里程碑 $milestoneLabel · 还有 $milestoneDaysRemaining 天",
                         style = TextStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.ExtraBold, fontSize = MomentMarkTokens.HomeAchievementMetaFontSize, lineHeight = 10.sp),
                         color = extended.labelTertiary,
@@ -233,6 +262,8 @@ fun HomeMainQuestCard(
     onClick: () -> Unit = {},
     modifier: Modifier = Modifier,
     semanticDescription: String? = null,
+    iconKey: String? = null,
+    actions: (@Composable () -> Unit)? = null,
 ) {
     val extended = LocalMmExtendedColors.current
     val pressInteraction = remember { MutableInteractionSource() }
@@ -270,8 +301,6 @@ fun HomeMainQuestCard(
     PixelPanel(
         modifier = modifier
             .fillMaxWidth()
-            // aspectRatio 调整为 290/116，容纳兰亭黑 44sp 数字实际行高。
-            .aspectRatio(MomentMarkTokens.HomeMainQuestAspectRatio)
             .clickable(interactionSource = pressInteraction, indication = null, role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) {
                 contentDescription = semanticDescription
@@ -279,13 +308,12 @@ fun HomeMainQuestCard(
             },
         variant = com.cch.momentmark.ui.components.PixelPanelVariant.Emphasized,
         pressInteractionSource = pressInteraction,
-        // 描边盒必须撑满 aspectRatio 外框（DESIGN_SYSTEM §3.3）：边框若按内容高度 wrap，
-        // 硬影仍按外框全高绘制，不同屏宽/字体渲染下会出现「主体过小 + 悬空阴影」。
         fillContent = true,
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
+                .cardBody(MomentMarkTokens.HomeMainQuestAspectRatio)
                 .padding(
                     horizontal = MomentMarkTokens.HomeMainQuestPaddingHorizontal,
                     vertical = MomentMarkTokens.HomeMainQuestPaddingVertical,
@@ -294,18 +322,21 @@ fun HomeMainQuestCard(
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = questLabel,
+                    modifier = Modifier.weight(1f),
                     style = hudStyle,
                     color = extended.manaPurple,
                 )
-                expLabel?.let {
-                    Text(
-                        text = it,
-                        style = hudStyle,
-                        color = extended.labelTertiary,
-                    )
+                actions?.invoke()
+                if (iconKey != null) {
+                    CardIcon(iconKey)
+                } else {
+                    expLabel?.let {
+                        Text(text = it, style = hudStyle, color = extended.labelTertiary)
+                    }
                 }
             }
             Row(
@@ -315,22 +346,22 @@ fun HomeMainQuestCard(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column {
+                Column(Modifier.weight(1f).padding(end = MomentMarkTokens.SpaceUnit)) {
                     Text(
                         text = title,
                         style = titleStyle,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
+                        maxLines = if (LocalDensity.current.fontScale > 1.3f) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(
-                            text = days.toString(),
+                            text = if (days == 0L) "就是今天" else days.toString(),
                             style = numberStyle,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = unitLabel,
+                            text = if (days == 0L) "" else unitLabel,
                             style = unitStyle,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -374,19 +405,18 @@ fun HomeSmallCard(
     PixelPanel(
         modifier = modifier
             .fillMaxWidth()
-            .aspectRatio(MomentMarkTokens.HomeSmallCardAspectRatio)
             .clickable(interactionSource = pressInteraction, indication = null, role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) {
                 contentDescription = semanticDescription ?: "$title，$value$unitLabel，$metadata"
             },
         variant = com.cch.momentmark.ui.components.PixelPanelVariant.Raised,
         pressInteractionSource = pressInteraction,
-        // 描边盒撑满 aspectRatio 外框，边框与硬影在任何屏宽/字体下严格对齐。
         fillContent = true,
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
+                .cardBody(MomentMarkTokens.HomeSmallCardAspectRatio)
                 .padding(
                     start = MomentMarkTokens.HomeSmallCardPaddingHorizontal,
                     top = MomentMarkTokens.HomeSmallCardPaddingTop,
@@ -408,24 +438,18 @@ fun HomeSmallCard(
                         lineHeight = MomentMarkTokens.HomeSmallCardTitleLineHeight,
                     ),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = if (LocalDensity.current.fontScale > 1.3f) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 if (iconKey == null) {
                     PixelBadge(label = badgeLabel, color = badgeColor)
                 } else {
-                    PixelIconSlot(
-                        iconKey = iconKey,
-                        iconColor = valueColor,
-                        showBackground = false,
-                        boxSize = MomentMarkTokens.HomeSmallCardIconSize,
-                        iconFontSize = MomentMarkTokens.HomeSmallCardIconFontSize,
-                    )
-                    if (showBadgeAlongsideIcon) {
-                        PixelBadge(label = badgeLabel, color = badgeColor)
-                    }
+                    CardIcon(iconKey, valueColor)
                 }
+            }
+            if (showBadgeAlongsideIcon && iconKey != null) {
+                PixelBadge(label = badgeLabel, color = badgeColor)
             }
             Row(modifier = Modifier.padding(top = MomentMarkTokens.HomeSmallCardTitleToNumberGap)) {
                 Text(
@@ -467,7 +491,7 @@ fun HomeSmallCard(
                     lineHeight = MomentMarkTokens.HomeSmallCardMetaLineHeight,
                 ),
                 color = LocalMmExtendedColors.current.labelTertiary,
-                maxLines = 1,
+                maxLines = if (LocalDensity.current.fontScale > 1.3f) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = MomentMarkTokens.HomeSmallCardBarToMetaGap),
             )
@@ -481,6 +505,7 @@ fun MomentQuestCard(
     card: MomentCardState,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    group: Group? = GroupCatalog.resolve(card.groupId, emptyList()),
 ) {
     val badgeColor = if (card.isLimited) LocalMmExtendedColors.current.amber
     else MaterialTheme.colorScheme.secondary
@@ -498,12 +523,12 @@ fun MomentQuestCard(
         badgeColor = badgeColor,
         valueColor = valueColor,
         metadata = "${if (card.status == EventTimeStatus.TODAY) "TODAY" else "DUE"} ${card.anchorDate.format(CardDateFormatter)}" +
-            (card.groupId?.let { " · $it" } ?: ""),
+            ((group?.name ?: card.groupId)?.let { " · $it" } ?: ""),
         progressFraction = card.hpFraction,
         onClick = onClick,
         modifier = modifier,
-        semanticDescription = card.accessibilityDescription(),
-        iconKey = card.groupIconKey(),
+        semanticDescription = card.accessibilityDescription(group),
+        iconKey = group?.iconKey ?: "default",
     )
 }
 
@@ -514,6 +539,7 @@ fun MomentQuestCard(
 fun HomeTaskCard(
     card: TaskCardState,
     modifier: Modifier = Modifier,
+    group: Group? = GroupCatalog.resolve(card.groupId, emptyList()),
 ) {
     HomeSmallCard(
         title = card.title,
@@ -526,22 +552,22 @@ fun HomeTaskCard(
         badgeLabel = card.taskType.badgeLabel(),
         badgeColor = MaterialTheme.colorScheme.secondary,
         metadata = "${if (card.daysUntilDue == 0L) "TODAY" else "DUE"} ${card.dueLocalDate.format(CardDateFormatter)}" +
-            (card.groupId?.let { " · $it" } ?: ""),
+            ((group?.name ?: card.groupId)?.let { " · $it" } ?: ""),
         onClick = {},
         modifier = modifier,
-        semanticDescription = card.accessibilityDescription(),
-        iconKey = card.taskGroupIconKey(),
+        semanticDescription = card.accessibilityDescription(group),
+        iconKey = group?.iconKey ?: "default",
         showBadgeAlongsideIcon = true,
     )
 }
 
-private fun TaskCardState.accessibilityDescription(): String {
+private fun TaskCardState.accessibilityDescription(group: Group? = null): String {
     val status = when {
         isCompleted -> "已完成 CLEAR"
         daysUntilDue == 0L -> "就是今天"
         else -> "还有 $daysUntilDue 天"
     }
-    val groupText = groupId?.let { "，分组 $it" } ?: ""
+    val groupText = (group?.name ?: groupId)?.let { "，分组 $it" } ?: ""
     return "待办 $title，$status，${dueLocalDate.format(CardDateFormatter)}$groupText"
 }
 
@@ -557,6 +583,7 @@ fun MomentAchievementCard(
     card: MomentCardState,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    group: Group? = GroupCatalog.resolve(card.groupId, emptyList()),
 ) {
     // 血条与数字同用「下一里程碑进度」的三段色（design.html .is-short/.is-medium/.is-long）。
     val progress = card.nextMilestone?.progressFraction
@@ -564,34 +591,18 @@ fun MomentAchievementCard(
         ?: MaterialTheme.colorScheme.onSurface
     HomeSmallCard(
         title = card.title,
-        value = card.days.toString(),
-        unitLabel = " 天了",
+        value = if (card.status == EventTimeStatus.TODAY) "就是今天" else card.days.toString(),
+        unitLabel = if (card.status == EventTimeStatus.TODAY) "" else " 天了",
         badgeLabel = "",
         badgeColor = valueColor,
         valueColor = valueColor,
-        metadata = "SINCE ${card.anchorDate.format(CardDateFormatter)}" + (card.groupId?.let { " · $it" } ?: ""),
+        metadata = "SINCE ${card.anchorDate.format(CardDateFormatter)}" + ((group?.name ?: card.groupId)?.let { " · $it" } ?: ""),
         progressFraction = progress,
-        iconKey = card.groupIconKey(),
+        iconKey = group?.iconKey ?: "default",
         onClick = onClick,
         modifier = modifier,
-        semanticDescription = card.accessibilityDescription(),
+        semanticDescription = card.accessibilityDescription(group),
     )
-}
-
-private fun MomentCardState.groupIconKey(): String = when (groupId) {
-    "旅行" -> "travel"
-    "工作" -> "work"
-    "生活", "家庭" -> "heart"
-    "学业" -> "study"
-    else -> "default"
-}
-
-private fun TaskCardState.taskGroupIconKey(): String = when (groupId) {
-    "旅行" -> "travel"
-    "工作" -> "work"
-    "生活", "家庭" -> "heart"
-    "学业" -> "study"
-    else -> "default"
 }
 
 /** 大数字行：目标日当天显示「就是今天」，否则数字 + 单位文案。 */

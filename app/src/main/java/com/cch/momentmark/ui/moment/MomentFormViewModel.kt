@@ -8,6 +8,7 @@ import com.cch.momentmark.data.AppContainer
 import com.cch.momentmark.data.repository.MomentRepositoryPort
 import com.cch.momentmark.data.repository.Group
 import com.cch.momentmark.data.repository.GroupRepositoryPort
+import com.cch.momentmark.data.repository.GroupCatalog
 import com.cch.momentmark.domain.model.Moment
 import com.cch.momentmark.domain.model.MomentDirection
 import com.cch.momentmark.BuildConfig
@@ -18,6 +19,8 @@ import java.util.concurrent.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -39,6 +42,11 @@ data class MomentFormUiState(
     val selectedMonth: Int? = null,
     val selectedDay: Int? = null,
     val groups: List<Group> = emptyList(),
+    val groupEditorOpen: Boolean = false,
+    val groupName: String = "",
+    val groupIconKey: String = "✨",
+    val isCreatingGroup: Boolean = false,
+    val groupErrorMessage: String? = null,
     val isLoading: Boolean = false,
     val isSaving: Boolean = false,
     val errorMessage: String? = null,
@@ -116,10 +124,16 @@ class MomentFormViewModel(
 
     private val _uiState = MutableStateFlow(initialState())
     val uiState = _uiState.asStateFlow()
+    private var formSession = 0L
 
     init {
         viewModelScope.launch {
-            groupRepository.observeAll().collect { groups -> _uiState.update { it.copy(groups = groups) } }
+            combine(
+                groupRepository.observeAll().onStart { emit(emptyList()) },
+                repository.observeActive().onStart { emit(emptyList()) },
+            ) { groups, moments ->
+                GroupCatalog.availableGroups(groups, moments.map { it.groupId })
+            }.collect { groups -> _uiState.update { it.copy(groups = groups) } }
         }
     }
 
@@ -128,6 +142,7 @@ class MomentFormViewModel(
      * 这使编辑不会依赖详情页 remember 状态，也不会把展示派生字段写入 Room。
      */
     fun start(momentId: String?) {
+        formSession++
         if (momentId == null) {
             _uiState.value = initialState().copy(groups = _uiState.value.groups)
             return
@@ -188,6 +203,59 @@ class MomentFormViewModel(
         _uiState.update { it.copy(groupId = groupId, errorMessage = null) }
     }
 
+    fun openGroupEditor() {
+        if (_uiState.value.isSaving || _uiState.value.isCreatingGroup) return
+        _uiState.update { it.copy(groupEditorOpen = true, groupName = "", groupIconKey = "✨", groupErrorMessage = null) }
+    }
+
+    fun dismissGroupEditor() {
+        if (!_uiState.value.isCreatingGroup) _uiState.update { it.copy(groupEditorOpen = false) }
+    }
+
+    fun updateGroupName(name: String) {
+        if (!_uiState.value.isCreatingGroup) _uiState.update { it.copy(groupName = name, groupErrorMessage = null) }
+    }
+
+    fun updateGroupIcon(iconKey: String) {
+        if (!_uiState.value.isCreatingGroup) _uiState.update { it.copy(groupIconKey = iconKey, groupErrorMessage = null) }
+    }
+
+    fun createGroup() {
+        val state = _uiState.value
+        if (!state.groupEditorOpen || state.isCreatingGroup) return
+        if (state.groupName.isBlank() || state.groupIconKey.isBlank()) {
+            _uiState.update { it.copy(groupErrorMessage = "请填写分组名称并选择 emoji。") }
+            return
+        }
+        val session = formSession
+        _uiState.update { it.copy(isCreatingGroup = true, groupErrorMessage = null) }
+        viewModelScope.launch {
+            try {
+                val result = groupRepository.create(state.groupName, state.groupIconKey)
+                if (session != formSession) return@launch
+                result.fold(
+                    onSuccess = { group ->
+                        _uiState.update {
+                            it.copy(
+                                groups = GroupCatalog.availableGroups(listOf(group) + it.groups.filterNot { old -> old.id == group.id || old.name.equals(group.name, ignoreCase = true) }),
+                                groupId = group.id,
+                                groupEditorOpen = false,
+                                isCreatingGroup = false,
+                            )
+                        }
+                    },
+                    onFailure = { error ->
+                        if (error is CancellationException) throw error
+                        _uiState.update { it.copy(isCreatingGroup = false, groupErrorMessage = error.message ?: "分组创建失败，请重试。") }
+                    },
+                )
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                if (session == formSession) _uiState.update { it.copy(isCreatingGroup = false, groupErrorMessage = error.message ?: "分组创建失败，请重试。") }
+            }
+        }
+    }
+
     fun selectRarity(rarity: Int?) {
         require(rarity == null || rarity in 1..3) { "rarity must be null or within 1..3" }
         _uiState.update { it.copy(rarity = rarity, errorMessage = null) }
@@ -232,6 +300,7 @@ class MomentFormViewModel(
 
     fun submit() {
         val state = _uiState.value
+        if (state.isSaving || state.isCreatingGroup || state.isLoading || state.savedMomentId != null) return
         val validation = validate(state, LocalDate.now(clock))
         if (validation != null) {
             _uiState.update { it.copy(errorMessage = validation) }
@@ -257,7 +326,7 @@ class MomentFormViewModel(
                         note = state.note.trim(),
                         creationDirection = state.direction,
                         anchorDate = anchorDate,
-                        groupId = state.groupId.trim().ifEmpty { null },
+                        groupId = GroupCatalog.resolve(state.groupId, state.groups)?.id ?: state.groupId.trim().ifEmpty { null },
                         rarity = state.rarity,
                         isPinned = existing?.isPinned ?: false,
                         pinnedOrder = existing?.pinnedOrder,

@@ -12,7 +12,7 @@
 <img alt="Android 8.0 及以上" src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&amp;logo=android&amp;logoColor=white" />
 <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-2.2.20-7F52FF?style=flat-square&amp;logo=kotlin&amp;logoColor=white" />
 <img alt="Jetpack Compose" src="https://img.shields.io/badge/UI-Jetpack_Compose-4285F4?style=flat-square" />
-<img alt="版本 0.1.0" src="https://img.shields.io/badge/Version-0.1.0-F0B54D?style=flat-square" />
+<img alt="版本 0.1.1" src="https://img.shields.io/badge/Version-0.1.1-F0B54D?style=flat-square" />
 
 <br />
 <br />
@@ -107,9 +107,15 @@ cd time
 # 构建 Debug 安装包
 ./gradlew assembleDebug
 
-# 安装到已连接的设备或模拟器
+# 安装独立 Debug 实例到已连接的设备或模拟器
 ./gradlew installDebug
 ```
+
+Debug 使用独立应用标识 `com.cch.momentmark.app.debug`，桌面名称为「刻间 Debug」，数据库与设置均和日常应用隔离。基础应用标识为 `com.cch.momentmark.app`，当前手机的历史日常实例为 `com.cch.momentmark.app.profile`；新 Debug 包不会覆盖两者。请勿把旧的同标识 Debug 包当作隔离测试包安装。主程序覆盖升级需保留原应用标识与签名，使用保留数据的安装方式，不卸载、不清除数据。
+
+需要在设备上分析优化构建时，可执行 `./gradlew assembleProfile`。该包使用独立应用标识 `com.cch.momentmark.app.debug.profile`，名称为「刻间 Debug Profile」，启用压缩与 shell profiling，关闭 Debug fixture；使用本地调试签名，和日常应用数据隔离。产物为 `app/build/outputs/apk/profile/app-profile.apk`。历史日常实例 `com.cch.momentmark.app.profile` 受保护，新测试包不会覆盖它。
+
+已明确授权升级历史主程序 `com.cch.momentmark.app.profile` 时，使用 `./gradlew assembleMainUpgrade`。该兼容包保持原标识、原本地签名和数据库结构，关闭Debug fixture，产物为 `app/build/outputs/apk/mainUpgrade/app-mainUpgrade.apk`。安装前核对原包证书，只做保留数据的覆盖安装；签名或安装失败时不得通过卸载、清库解决。Debug／Profile包继续保持隔离。
 
 Debug 安装包位置：
 

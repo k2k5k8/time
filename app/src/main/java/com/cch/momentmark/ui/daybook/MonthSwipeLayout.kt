@@ -3,7 +3,8 @@ package com.cch.momentmark.ui.daybook
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.constrainHeight
 import com.cch.momentmark.ui.theme.MomentMarkTokens
@@ -13,35 +14,48 @@ import kotlin.math.roundToInt
 /** Calendar and tasks share a moving boundary; a short month releases space progressively. */
 @Composable
 internal fun MonthSwipeLayout(
-    progress: Float,
+    progress: () -> Float,
     modifier: Modifier = Modifier,
     calendar: @Composable (Int) -> Unit,
     tasks: @Composable (Int) -> Unit,
 ) {
     Column(modifier) {
-        MonthSwipeStrip(progress, calendar)
-        MonthSwipeStrip(progress, tasks)
+        DaybookSwipeStrip(progress, content = calendar)
+        DaybookSwipeStrip(progress, content = tasks)
     }
 }
 
 @Composable
-private fun MonthSwipeStrip(progress: Float, content: @Composable (Int) -> Unit) {
-    Layout(modifier = if (progress == 0f) Modifier else Modifier.clipToBounds(), content = {
+internal fun DaybookSwipeStrip(
+    progress: () -> Float,
+    modifier: Modifier = Modifier,
+    includeShadow: Boolean = false,
+    content: @Composable (Int) -> Unit,
+) {
+    // Offsets change for each pointer sample and settle frame. Only layout and drawing
+    // need those values; calendar cells and task rows keep their current composition.
+    Layout(modifier = modifier.drawWithContent {
+        if (progress() == 0f) drawContent()
+        else {
+            val shadow = if (includeShadow) MomentMarkTokens.PxShadowOffset.toPx() else 0f
+            clipRect(0f, 0f, size.width + shadow, size.height + shadow) { this@drawWithContent.drawContent() }
+        }
+    }, content = {
         for (delta in -1..1) content(delta)
     }) { measurables, constraints ->
+        val offset = progress()
         val width = constraints.maxWidth
         val stride = width + MomentMarkTokens.DaybookMonthPageGap.roundToPx()
-        val pages = measurables.map { it.measure(constraints.copy(minHeight = 0)) }
-        val neighbor = if (progress < 0) 2 else 0
-        val fraction = abs(progress).coerceIn(0f, 1f)
-        val height = (pages[1].height * (1f - fraction) + pages[neighbor].height * fraction).roundToInt()
-        layout(width, constraints.constrainHeight(height)) {
-            for (index in 0..2) {
-                // Hidden pages stay measured, without drawing or exposing offscreen input.
-                if (index == 1 || (fraction > 0 && index == neighbor)) {
-                    pages[index].place(((index - 1 + progress) * stride).roundToInt(), 0)
-                }
-            }
+        val pageConstraints = constraints.copy(minHeight = 0)
+        val current = measurables[1].measure(pageConstraints)
+        val direction = if (offset < 0) 1 else -1
+        val adjacent = if (offset == 0f) null else measurables[1 + direction].measure(pageConstraints)
+        val fraction = abs(offset).coerceIn(0f, 1f)
+        val height = current.height + ((adjacent?.height ?: current.height) - current.height) * fraction
+        layout(width, constraints.constrainHeight(height.roundToInt())) {
+            val x = (offset * stride).roundToInt()
+            current.place(x, 0)
+            adjacent?.place(x + direction * stride, 0)
         }
     }
 }

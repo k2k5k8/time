@@ -16,7 +16,6 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.cch.momentmark.ui.theme.LocalMmExtendedColors
@@ -38,16 +37,17 @@ fun PixelTimeWheel(
     visible: Boolean, selection: LocalTime, copy: TimeWheelCopy, now: LocalTime,
     onSelected: (LocalTime) -> Unit, onConfirm: () -> Unit, onClear: () -> Unit, onDismiss: () -> Unit,
 ) {
-    if (!visible) return
     val density = LocalDensity.current
     var busy by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf(false) }
-    fun finish(action: () -> Unit) { if (!closing) { closing = true; action() } }
-    Dialog(onDismissRequest = { finish(onDismiss) }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    LaunchedEffect(visible) { if (visible) closing = false }
+    fun finish(action: () -> Unit) { if (visible && !closing) { closing = true; action() } }
+    PixelMotionDialog(onDismissRequest = { finish(onDismiss) }, visible = visible && !closing,
+        motion = PixelDialogMotion.Sheet, dismissLabel = copy.cancel,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) { visual ->
         CompositionLocalProvider(LocalDensity provides density) {
             val window = (LocalView.current.parent as DialogWindowProvider).window
             SideEffect {
-                window.setDimAmount(.5f); window.setWindowAnimations(0)
                 // Compose Dialog also applies system-theme flags during its parameter update.
                 // Apply the app theme after that update so an open sheet follows theme changes.
                 window.decorView.post {
@@ -58,7 +58,7 @@ fun PixelTimeWheel(
                 }
             }
             BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.BottomCenter) {
-                PixelPanel(Modifier.fillMaxWidth().padding(horizontal = MomentMarkTokens.DateWheelSheetMargin)
+                PixelPanel(Modifier.then(visual).fillMaxWidth().padding(horizontal = MomentMarkTokens.DateWheelSheetMargin)
                     .heightIn(max = maxHeight - WindowInsets.statusBars.asPaddingValues().calculateTopPadding() - MomentMarkTokens.SpaceInner)
                     .semantics { paneTitle = copy.title }) {
                     Column {
